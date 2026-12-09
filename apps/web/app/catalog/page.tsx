@@ -2,7 +2,7 @@ import Link from 'next/link';
 import { db } from '@/lib/db';
 import { getActor } from '@/lib/actor';
 import { allowedAccounts, DUTY, hasDuty } from '@/lib/purchasing';
-import { CATALOG_SAMPLE } from '@/lib/catalog';
+import { ImportBox } from '@/components/import-box';
 import { FlowNav } from '@/components/flownav';
 import { Flash, type SP } from '../flash';
 import { importCatalogAction, requestProductAction, reviewProductRequestAction } from '../actions';
@@ -91,13 +91,8 @@ export default async function Catalog({ searchParams }: { searchParams: SP }) {
       <div className="row" style={{ gap: 6 }}>{claim.map((a) => <Link key={a.id} href={`/catalog/${a.id}`} className="chip">{a.name}</Link>)}</div>
 
       {isManager && <>
-        <h2>批次匯入（Excel／CSV）</h2>
-        <form action={importCatalogAction} className="panel">
-          <p className="note" style={{ marginTop: 0 }}>欄位：會計科目、採購品、規格、單位、供應商、單價、庫存品項、可請購人員（多人用頓號分隔）。從 Excel 複製貼上即可，同名商品會更新不會重複。</p>
-          <div><label htmlFor="file">上傳 CSV</label><input id="file" name="file" type="file" accept=".csv,.txt" /></div>
-          <div style={{ marginTop: 10 }}><label htmlFor="csv">或貼上</label><textarea id="csv" name="csv" placeholder={CATALOG_SAMPLE} /></div>
-          <p><button type="submit">匯入</button></p>
-        </form>
+        <h2>批次匯入可請購商品</h2>
+        <ImportBox kind="catalog" action={importCatalogAction}>一列一個商品，同一商品向多家供應商買就填多列。同科目＋同品名會更新報價，不會重複新增。</ImportBox>
       </>}
     </>
   );

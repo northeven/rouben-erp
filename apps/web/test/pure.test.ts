@@ -58,3 +58,38 @@ describe('會計科目匯入解析', () => {
     expect(rows[1]).toMatchObject({ account: '薪資費用', name: '', purchasable: false });
   });
 });
+
+import ExcelJS from 'exceljs';
+import { parseItems, parseTemplates } from '../lib/masterdata';
+import { buildTemplate, xlsxTable, textTable } from '../lib/sheet';
+describe('主檔批次匯入解析', () => {
+  it('品項：認得類別中文、略過範例列、檢查數字', () => {
+    const t = textTable('品項名稱*,類別*,參考市價 元/kg,保存天數\n例：牛油,副產品,60,14\n牛舌,部位肉,1500,5\n牛舌片,分切品,,\n豬頰,不知道,1,1\n雞腿,食材,abc,');
+    const { rows, errors } = parseItems(t);
+    expect(rows.map((r) => [r.name, r.kind, r.market, r.shelf])).toEqual([['牛舌', 'PRIMAL', 1500, 5], ['牛舌片', 'CUT', undefined, undefined]]);
+    expect(errors).toHaveLength(2);
+  });
+  it('分切範本：同名多列併成一個範本、預設第一列為主產品、良率超過 100% 報錯', () => {
+    const t = textTable('範本名稱\t投入部位肉\t產出品項\t標準良率 %\t主產品\n牛舌切法\t牛舌\t牛舌片\t70%\t\n牛舌切法\t牛舌\t牛舌邊\t20\t\n壞範本\t牛腱\t牛腱心\t80\t是\n壞範本\t牛腱\t牛筋\t30\t是');
+    const { rows, errors } = parseTemplates(t);
+    expect(rows[0]).toMatchObject({ name: '牛舌切法', input: '牛舌', method: 'market' });
+    expect(rows[0].outputs.map((o) => [o.item, o.stdYield, o.isMain])).toEqual([['牛舌片', 0.7, true], ['牛舌邊', 0.2, false]]);
+    expect(errors.join()).toContain('只能有一個主產品');
+    expect(errors.join()).toContain('超過 100%');
+  });
+  it('Excel 範本可以填寫後讀回（標題含星號與說明）', async () => {
+    const buf = await buildTemplate('測試', ['說明'], [
+      { header: '品項名稱', required: true, note: 'x' }, { header: '類別', required: true, note: 'x', list: ['部位肉', '邊角料'], strict: true },
+      { header: '參考市價 元/kg', note: 'x' },
+    ], [['例：牛油', '邊角料', 60]]);
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(buf);
+    wb.getWorksheet('填寫')!.addRow(['牛舌', '部位肉', 1500]);
+    const out = await wb.xlsx.writeBuffer();
+    const t = await xlsxTable(out as ArrayBuffer);
+    expect(t[0]).toEqual(['品項名稱*', '類別*', '參考市價 元/kg']);
+    const { rows, errors } = parseItems(t);
+    expect(errors).toEqual([]);
+    expect(rows).toMatchObject([{ name: '牛舌', kind: 'PRIMAL', market: 1500 }]);
+  });
+});

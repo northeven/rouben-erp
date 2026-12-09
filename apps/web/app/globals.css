@@ -31,6 +31,8 @@ textarea{min-height:180px;font-family:ui-monospace,monospace;font-size:14px}
 td input,td select{min-width:6em}
 button{font:inherit;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--beef);background:var(--beef);color:#fff;cursor:pointer}
 button.ghost{background:transparent;color:var(--beef)}
+a.button{display:inline-flex;align-items:center;min-height:44px;padding:8px 16px;border-radius:10px;border:1px solid var(--beef);background:var(--beef);color:#fff;text-decoration:none}
+a.button.ghost{background:transparent;color:var(--beef)}
 :focus-visible{outline:2px solid var(--beef);outline-offset:2px}
 .flash{padding:12px 14px;border-radius:10px;margin-bottom:16px;background:var(--fat)}
 .flash.err{border-left:4px solid var(--beef)}

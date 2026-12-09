@@ -4,7 +4,7 @@
  * 支援 Excel 另存的 CSV 或直接貼上（Tab 分隔）。同一科目＋品名會更新而不是重複新增。
  */
 import { db } from './db';
-import { splitLine } from './csv';
+import { headerIndex, isExample, textTable, type Table } from './sheet';
 import { supplierByName } from './services';
 import { accountKind } from './haloe';
 
@@ -16,16 +16,15 @@ const COLS: Record<string, string[]> = {
 
 export interface CatalogRow { purchasable?: boolean; code: string; account: string; name: string; spec: string; unit: string; supplier: string; price: number; item: string; users: string[] }
 
-export function parseCatalog(text: string) {
-  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
-  if (lines.length < 2) return { rows: [] as CatalogRow[], errors: ['至少要有標題列和一列資料'] };
-  const sep = lines[0].includes('\t') ? '\t' : ',';
-  const head = splitLine(lines[0], sep);
-  const idx = Object.fromEntries(Object.entries(COLS).map(([k, al]) => [k, head.findIndex((h) => al.includes(h.trim()))]));
+export function parseCatalog(input: string | Table) {
+  const t = typeof input === 'string' ? textTable(input) : input;
+  if (t.length < 2) return { rows: [] as CatalogRow[], errors: ['至少要有標題列和一列資料'] };
+  const idx = headerIndex(t[0], COLS);
   if (idx.account < 0) return { rows: [], errors: ['找不到「會計科目」欄'] };
   const rows: CatalogRow[] = [], errors: string[] = [];
-  lines.slice(1).forEach((l, i) => {
-    const c = splitLine(l, sep), g = (k: string) => (idx[k] >= 0 ? (c[idx[k]] ?? '').trim() : '');
+  t.slice(1).forEach((c, i) => {
+    if (isExample(c) || !c.some(Boolean)) return;
+    const g = (k: string) => (idx[k] >= 0 ? (c[idx[k]] ?? '').trim() : '');
     if (!g('account')) { errors.push(`第 ${i + 2} 列缺會計科目`); return; }
     const price = parseFloat(g('price').replace(/,/g, ''));
     rows.push({
@@ -70,7 +69,3 @@ export async function importCatalog(rows: CatalogRow[]) {
   }, { timeout: 60000 });
   return { accounts, products, prices, missingPeople: [...missingPeople] };
 }
-
-export const CATALOG_SAMPLE = `會計科目,採購品,規格,單位,供應商,單價,庫存品項,可請購人員
-食材進貨,美國無骨牛小排,Choice,kg,鼎盛肉品,1150,美國無骨牛小排,阿佑
-修繕費,燈泡,LED 12W,個,東亞照明行,80,,CY`;

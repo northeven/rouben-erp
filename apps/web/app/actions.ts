@@ -9,8 +9,10 @@ import { db } from '@/lib/db';
 import { receive, runBreakdown, importSales, wasteLot } from '@/lib/services';
 import { parsePosCsv } from '@/lib/csv';
 import { requireActor } from '@/lib/actor';
-import { createPr, approvePr, rejectPr, resubmitPr, createPos, receivePo, signReceipt, requestProduct, reviewProductRequest, type PrLineInput } from '@/lib/purchasing';
+import { createPr, approvePr, rejectPr, resubmitPr, createPos, receivePo, signReceipt, requestProduct, reviewProductRequest, hasDuty, DUTY, type PrLineInput } from '@/lib/purchasing';
 import { parseCatalog, importCatalog } from '@/lib/catalog';
+import { readUpload } from '@/lib/sheet';
+import { parseItems, importItems, parseTemplates, importTemplates } from '@/lib/masterdata';
 import { supplierByName } from '@/lib/services';
 import { kgToG, num, yuanToCents } from '@/lib/units';
 
@@ -353,9 +355,8 @@ export async function toggleProductAction(fd: FormData) {
 export async function importCatalogAction(fd: FormData) {
   let msg = '';
   try {
-    const file = fd.get('file');
-    const text = file instanceof File && file.size ? await file.text() : str(fd, 'csv');
-    const { rows, errors } = parseCatalog(text);
+    await requireManager();
+    const { rows, errors } = parseCatalog(await readUpload(fd));
     if (!rows.length) throw new Error(errors.join('；') || '沒有資料');
     const r = await importCatalog(rows);
     msg = `匯入 ${r.accounts} 個科目、${r.products} 個商品、${r.prices} 筆報價${r.missingPeople.length ? `；找不到員工：${r.missingPeople.join('、')}` : ''}${errors.length ? `；${errors.length} 列略過` : ''}`;
@@ -405,4 +406,38 @@ export async function signReceiptAction(fd: FormData) {
   const back = str(fd, 'back') || '/receive';
   try { await signReceipt(str(fd, 'id'), (await requireActor()).id, str(fd, 'as') === 'manager' ? 'manager' : 'requester'); } catch (e) { go(back, 'error', errMsg(e)); }
   go(back, 'ok', '已簽核');
+}
+
+// ── 主檔批次匯入（品項、分切範本）──────────────────────────
+async function requireManager() {
+  const actor = await requireActor();
+  if (!hasDuty(actor, DUTY.MANAGER)) throw new Error('批次匯入要由據點主管操作，請在頁首切換身份');
+  return actor;
+}
+const listErrors = (errors: string[]) => `${errors.length} 個問題，整批未匯入：${errors.slice(0, 6).join('；')}${errors.length > 6 ? '…' : ''}`;
+
+export async function importItemsAction(fd: FormData) {
+  let msg = '';
+  try {
+    await requireManager();
+    const { rows, errors } = parseItems(await readUpload(fd));
+    if (errors.length) throw new Error(listErrors(errors));
+    if (!rows.length) throw new Error('檔案裡沒有資料（範例列會略過）');
+    const r = await importItems(rows);
+    msg = `品項匯入完成：新增 ${r.created} 個、更新 ${r.updated} 個`;
+  } catch (e) { go('/items', 'error', errMsg(e)); }
+  go('/items', 'ok', msg);
+}
+
+export async function importTemplatesAction(fd: FormData) {
+  let msg = '';
+  try {
+    await requireManager();
+    const { rows, errors } = parseTemplates(await readUpload(fd));
+    if (errors.length) throw new Error(listErrors(errors));
+    if (!rows.length) throw new Error('檔案裡沒有資料（範例列會略過）');
+    const r = await importTemplates(rows);
+    msg = `分切範本匯入完成：新增 ${r.created} 個、更新 ${r.updated} 個${r.newItems ? `，並自動建立 ${r.newItems} 個新品項` : ''}`;
+  } catch (e) { go('/items', 'error', errMsg(e)); }
+  go('/items', 'ok', msg);
 }

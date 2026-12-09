@@ -149,4 +149,21 @@ d('請購 → 核准 → PO → 驗收（資料庫）', () => {
     const prod = await db.product.findUniqueOrThrow({ where: { accountId_name: { accountId: id.food, name: '和牛' } }, include: { suppliers: { include: { supplier: true } } } });
     expect([prod.suppliers[0].supplier.name, prod.suppliers[0].price, prod.suppliers[0].preferred]).toEqual(['新肉商', 300000, true]);
   });
+
+  it('分切範本批次匯入：自動建立新產出、同名範本整個取代、投入不是部位肉會擋下', async () => {
+    const m = await import('../lib/masterdata');
+    const { textTable } = await import('../lib/sheet');
+    const parse = (t: string) => { const r = m.parseTemplates(textTable(t)); expect(r.errors).toEqual([]); return r.rows; };
+    const head = '範本名稱,投入部位肉,產出品項,標準良率 %,主產品,產出類別,參考市價 元/kg,分攤方式\n';
+    let r = await m.importTemplates(parse(head + '牛腱匯入,牛腱,牛腱心,60,是,,950,\n牛腱匯入,牛腱,牛腱碎肉,25,,邊角料,280,依重量平均'));
+    expect(r).toEqual({ created: 1, updated: 0, newItems: 1 });
+    const minced = await db.item.findUniqueOrThrow({ where: { name: '牛腱碎肉' } });
+    expect([minced.kind, minced.marketPerKg]).toEqual(['TRIM', 28000]);
+    expect((await db.item.findUniqueOrThrow({ where: { name: '牛腱心' } })).marketPerKg).toBe(95000);
+    r = await m.importTemplates(parse(head + '牛腱匯入,牛腱,牛腱心,65,是,,,'));
+    expect(r).toEqual({ created: 0, updated: 1, newItems: 0 });
+    const t = await db.breakdownTemplate.findUniqueOrThrow({ where: { name: '牛腱匯入' }, include: { outputs: true } });
+    expect([t.method, t.outputs.length, t.outputs[0].stdYield, t.outputs[0].isMain]).toEqual(['market', 1, 0.65, true]);
+    await expect(m.importTemplates(parse(head + '錯的,牛腱心,牛腱碎肉,50,,,,'))).rejects.toThrow('不是部位肉');
+  });
 });

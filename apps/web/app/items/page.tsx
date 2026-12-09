@@ -1,5 +1,8 @@
 import { db } from '@/lib/db';
-import { addItemAction, addTemplateAction, updateItemAction } from '../actions';
+import { addItemAction, addTemplateAction, updateItemAction, importItemsAction, importTemplatesAction } from '../actions';
+import { ImportBox } from '@/components/import-box';
+import { getActor } from '@/lib/actor';
+import { hasDuty, DUTY } from '@/lib/purchasing';
 import { Flash, type SP } from '../flash';
 import { fmtPct } from '@/lib/units';
 import { FlowNav } from '@/components/flownav';
@@ -9,6 +12,8 @@ const KIND: [string, string][] = [['PRIMAL', '部位肉'], ['CUT', '分切主產
 
 export default async function Items({ searchParams }: { searchParams: SP }) {
   const sp = await searchParams;
+  const actor = await getActor();
+  const isManager = hasDuty(actor, DUTY.MANAGER);
   const [items, templates] = await Promise.all([
     db.item.findMany({ orderBy: [{ kind: 'asc' }, { name: 'asc' }] }),
     db.breakdownTemplate.findMany({ include: { outputs: { orderBy: { sort: 'asc' } } } }),
@@ -31,6 +36,9 @@ export default async function Items({ searchParams }: { searchParams: SP }) {
               <button className="ghost" type="submit">存</button></form></td></tr>))}
         </tbody></table></div>
       <h2>新增品項</h2>
+      {isManager
+        ? <ImportBox kind="items" action={importItemsAction}>一次新增或更新很多品項：下載範本、一列填一個品項後上傳。同名品項會更新類別、市價與保存天數。</ImportBox>
+        : <p className="note">據點主管可以用 Excel 範本批次匯入品項與分切範本（在頁首切換身份）。</p>}
       <form action={addItemAction} className="panel grid">
         <div><label htmlFor="name">名稱</label><input id="name" name="name" required /></div>
         <div><label htmlFor="kind">類別</label><select id="kind" name="kind">{KIND.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select></div>
@@ -42,6 +50,8 @@ export default async function Items({ searchParams }: { searchParams: SP }) {
       <div className="panel">{templates.map((t) => (
         <p key={t.id}><b>{t.name}</b>：{name.get(t.inputItemId)} → {t.outputs.map((o) => `${name.get(o.itemId)} ${fmtPct(o.stdYield)}`).join('、')}</p>))}
       </div>
+      {isManager && <ImportBox kind="breakdown" action={importTemplatesAction}>一列填一個產出（範本名稱、投入部位肉、產出品項、標準良率 %），同一範本填多列。還沒建立的產出品項會自動新增；同名範本會整個取代。</ImportBox>}
+      <p className="note">或一次建立一個範本：</p>
       <form action={addTemplateAction} className="panel grid">
         <div><label htmlFor="tname">範本名稱</label><input id="tname" name="name" required /></div>
         <div><label htmlFor="input">投入部位肉</label><select id="input" name="input">{items.filter((i) => i.kind === 'PRIMAL').map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}</select></div>
