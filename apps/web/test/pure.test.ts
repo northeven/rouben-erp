@@ -48,3 +48,13 @@ describe('POS CSV', () => {
     expect(parsePosCsv('單號,品項代碼,數量,金額\nA,BF01,abc,1').errors).toHaveLength(1);
   });
 });
+
+import { parseCatalog } from '../lib/catalog';
+describe('會計科目匯入解析', () => {
+  it('支援 Tab 貼上、人員頓號分隔、可請購欄', () => {
+    const { rows, errors } = parseCatalog('會計科目\t採購品\t單位\t供應商\t單價\t可請購人員\t可請購\n修繕費\t燈泡\t個\t尚豪\t80\tCY、阿佑\t是\n薪資費用\t\t\t\t\t\t否');
+    expect(errors).toEqual([]);
+    expect(rows[0]).toMatchObject({ account: '修繕費', name: '燈泡', price: 8000, users: ['CY', '阿佑'], purchasable: true });
+    expect(rows[1]).toMatchObject({ account: '薪資費用', name: '', purchasable: false });
+  });
+});

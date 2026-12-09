@@ -1,6 +1,6 @@
 /**
  * 會計科目與採購品清單的匯入。欄位（第一列標題，順序不拘）：
- *   會計科目, 採購品, 規格, 單位, 供應商, 單價, 庫存品項, 可請購人員（科目代號選填）
+ *   會計科目, 採購品, 規格, 單位, 供應商, 單價, 庫存品項, 可請購人員, 可請購（是／否）, 科目代號（後四欄選填）
  * 支援 Excel 另存的 CSV 或直接貼上（Tab 分隔）。同一科目＋品名會更新而不是重複新增。
  */
 import { db } from './db';
@@ -11,10 +11,10 @@ import { accountKind } from './haloe';
 const COLS: Record<string, string[]> = {
   code: ['科目代號', '代號', '科目編號'], account: ['會計科目', '科目名稱', '科目', '請款目的'], name: ['採購品', '品名', '品項'],
   spec: ['規格'], unit: ['單位'], supplier: ['供應商', '廠商'], price: ['單價', '價格'], item: ['庫存品項', '對應品項'],
-  users: ['可請購人員', '請購人員', '負責人'],
+  users: ['可請購人員', '請購人員', '負責人'], buy: ['可請購'],
 };
 
-export interface CatalogRow { code: string; account: string; name: string; spec: string; unit: string; supplier: string; price: number; item: string; users: string[] }
+export interface CatalogRow { purchasable?: boolean; code: string; account: string; name: string; spec: string; unit: string; supplier: string; price: number; item: string; users: string[] }
 
 export function parseCatalog(text: string) {
   const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter((l) => l.trim());
@@ -29,6 +29,7 @@ export function parseCatalog(text: string) {
     if (!g('account')) { errors.push(`第 ${i + 2} 列缺會計科目`); return; }
     const price = parseFloat(g('price').replace(/,/g, ''));
     rows.push({
+      purchasable: g('buy') ? !['否', 'N', 'n', 'FALSE', 'false', '0'].includes(g('buy')) : undefined,
       code: g('code'), account: g('account'), name: g('name'), spec: g('spec'), unit: g('unit'), supplier: g('supplier'),
       price: Number.isFinite(price) ? Math.round(price * 100) : NaN, item: g('item'),
       users: g('users').split(/[、,，/／\s]+/).filter(Boolean),
@@ -48,7 +49,9 @@ export async function importCatalog(rows: CatalogRow[]) {
       const acc = await tx.account.upsert({ where: { name: r.account }, update: r.code ? { code: r.code } : {}, create: { name: r.account, code: r.code || null, kind: accountKind(r.account) } });
       if (!seen.has(acc.id)) { seen.add(acc.id); accounts++; }
       const ids = r.users.flatMap((u) => (people.has(u) ? [{ id: people.get(u)! }] : (missingPeople.add(u), [])));
-      if (ids.length) await tx.account.update({ where: { id: acc.id }, data: { users: { connect: ids } } });
+      if (ids.length || r.purchasable !== undefined) {
+        await tx.account.update({ where: { id: acc.id }, data: { ...(ids.length ? { users: { connect: ids } } : {}), ...(r.purchasable !== undefined ? { purchasable: r.purchasable } : {}) } });
+      }
       if (!r.name) continue;
       const itemId = r.item ? items.get(r.item) ?? null : null;
       const unit = itemId ? 'kg' : r.unit || '個';
