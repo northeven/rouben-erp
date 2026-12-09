@@ -107,3 +107,10 @@ button.ghost{background:transparent;color:var(--beef)}
 .checks input{width:auto;min-height:0}
 .sign{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .sign form{display:inline}
+.acc>summary{cursor:pointer;min-height:36px;display:flex;align-items:center}
+.supgroup{margin-top:10px}
+.supname{font-size:14px;color:var(--beef);font-weight:700;padding:4px 0;border-bottom:2px solid var(--fat)}
+.tick{width:22px;height:22px;min-height:0;accent-color:var(--beef)}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.chip.pref{border-color:var(--beef);color:var(--beef);font-weight:700}
+.cl{table-layout:fixed;min-width:36em}

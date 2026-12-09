@@ -18,7 +18,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
   const po = await db.purchaseOrder.findUnique({
     where: { id },
     include: {
-      supplier: true, buyer: true, lines: { orderBy: { id: 'asc' } }, pr: { include: { requester: true, category: true } },
+      supplier: true, buyer: true, lines: { orderBy: { id: 'asc' }, include: { account: true } }, pr: { include: { requester: true } },
       receipts: { orderBy: { at: 'asc' }, include: { receivedBy: true, requester: true, manager: true, lines: { include: { lot: true } } } },
     },
   });
@@ -33,7 +33,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
       <h1>{po.no}　<Link href={`/contacts/${po.supplier.id}`}>{po.supplier.name}</Link></h1>
       <p className="lede">
         <span className={`pill ${po.status === 'PARTIAL' ? 'warn' : po.status === 'RECEIVED' ? 'ok' : ''}`}>{PO_STATUS[po.status]}</span>　
-        {po.pr && <>請購 <Link href={`/requests/${po.pr.id}`}>{po.pr.no}</Link>（{po.pr.category.name}，{po.pr.requester.name}）・</>}
+        {po.pr && <>請購 <Link href={`/requests/${po.pr.id}`}>{po.pr.no}</Link>（{po.pr.dept ? `${po.pr.dept}，` : ''}{po.pr.requester.name}）・</>}
         開單 {po.buyer?.name ?? '—'}・預計到貨 {po.expectedAt?.toLocaleDateString('zh-TW') ?? '—'}・金額 {fmtYuan(total)} 元
       </p>
       {po.note && <p>備註：{po.note}</p>}
@@ -56,7 +56,7 @@ export default async function OrderPage({ params, searchParams }: { params: Prom
               const rest = done ? 0 : Math.max(0, q(l.qty - l.receivedQty));
               return (
                 <tr key={l.id}>
-                  <td>{l.name}<span className="note">（{l.unit}）</span></td><td className="n">{q(l.qty)}</td><td className="n">{q(l.receivedQty)}{done && l.receivedQty > 0 && <span className="pill ok" style={{ marginLeft: 6 }}>到齊</span>}</td>
+                  <td>{l.name}<span className="note">（{l.unit}）</span>{l.account && <div className="note">{l.account.name}</div>}</td><td className="n">{q(l.qty)}</td><td className="n">{q(l.receivedQty)}{done && l.receivedQty > 0 && <span className="pill ok" style={{ marginLeft: 6 }}>到齊</span>}</td>
                   <td><input name={`doc_${l.id}`} inputMode="decimal" aria-label={`${l.name} 單據數量`} defaultValue={rest || ''} /></td>
                   <td><input name={`rec_${l.id}`} inputMode="decimal" aria-label={`${l.name} 實收數量`} placeholder="同單據" /></td>
                   <td><input name={`price_${l.id}`} inputMode="decimal" aria-label={`${l.name} 單價`} defaultValue={(l.unitPrice / 100).toString()} /></td>

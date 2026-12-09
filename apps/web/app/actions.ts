@@ -9,7 +9,8 @@ import { db } from '@/lib/db';
 import { receive, runBreakdown, importSales, wasteLot } from '@/lib/services';
 import { parsePosCsv } from '@/lib/csv';
 import { requireActor } from '@/lib/actor';
-import { createPr, approvePr, rejectPr, resubmitPr, createPo, receivePo, signReceipt, type PrLineInput } from '@/lib/purchasing';
+import { createPr, approvePr, rejectPr, resubmitPr, createPos, receivePo, signReceipt, requestProduct, reviewProductRequest, type PrLineInput } from '@/lib/purchasing';
+import { parseCatalog, importCatalog } from '@/lib/catalog';
 import { supplierByName } from '@/lib/services';
 import { kgToG, num, yuanToCents } from '@/lib/units';
 
@@ -189,7 +190,8 @@ export async function addContactAction(fd: FormData) {
 
 export async function updateContactAction(fd: FormData) {
   const id = str(fd, 'id');
-  try { await db.contact.update({ where: { id }, data: contactData(fd) }); } catch (e) { go(`/contacts/${id}`, 'error', errMsg(e)); }
+  const accounts = fd.get('hasAccounts') ? { accounts: { set: fd.getAll('accounts').map((a) => ({ id: String(a) })) } } : {};
+  try { await db.contact.update({ where: { id }, data: { ...contactData(fd), ...accounts } }); } catch (e) { go(`/contacts/${id}`, 'error', errMsg(e)); }
   go(`/contacts/${id}`, 'ok', '已更新');
 }
 
@@ -216,15 +218,25 @@ export async function doneFollowUpAction(fd: FormData) {
 }
 
 // ── 請購 / 採購 / 驗收 ─────────────────────────────────
-async function prLines(fd: FormData): Promise<PrLineInput[]> {
-  const items = new Map((await db.item.findMany()).map((i) => [i.id, i]));
+/** 勾選清單：pick=採購品 id、qty_<id>；臨時品項 tname/tacc/tqty/tunit 0..2 */
+function prLines(fd: FormData): PrLineInput[] {
   const out: PrLineInput[] = [];
-  for (let i = 0; i < 8; i++) {
-    const itemId = str(fd, `item${i}`), name = str(fd, `name${i}`), qty = num(fd.get(`qty${i}`));
-    if (!itemId && !name) continue;
-    if (Number.isNaN(qty)) throw new Error(`第 ${i + 1} 列：請填數量`);
-    const it = itemId ? items.get(itemId) : undefined;
-    out.push({ itemId: it?.id ?? null, name: it?.name ?? name, qty, unit: it ? 'kg' : str(fd, `unit${i}`) || '個' });
+  const picked = new Set(fd.getAll('pick').map(String));
+  for (const [k, v] of fd.entries()) {
+    if (!k.startsWith('qty_')) continue;
+    const id = k.slice(4), qty = num(v);
+    if (!picked.has(id) && Number.isNaN(qty)) continue;
+    if (Number.isNaN(qty)) throw new Error('勾選的品項請填數量');
+    out.push({ productId: id, qty });
+    picked.delete(id);
+  }
+  if (picked.size) throw new Error('勾選的品項請填數量');
+  for (let i = 0; i < 3; i++) {
+    const name = str(fd, `tname${i}`);
+    if (!name) continue;
+    const qty = num(fd.get(`tqty${i}`));
+    if (Number.isNaN(qty)) throw new Error(`臨時品項「${name}」請填數量`);
+    out.push({ name, accountId: str(fd, `tacc${i}`), qty, unit: str(fd, `tunit${i}`) });
   }
   return out;
 }
@@ -234,14 +246,14 @@ export async function createPrAction(fd: FormData) {
   let id = '';
   try {
     const actor = await requireActor();
-    id = (await createPr({ categoryId: str(fd, 'categoryId'), requesterId: actor.id, neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: await prLines(fd) })).id;
+    id = (await createPr({ requesterId: actor.id, dept: str(fd, 'dept'), neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: prLines(fd) })).id;
   } catch (e) { go('/requests/new', 'error', errMsg(e)); }
   go(`/requests/${id}`, 'ok', '已送出請購，等據點主管核准');
 }
 
 export async function approvePrAction(fd: FormData) {
   const id = str(fd, 'id');
-  try { await approvePr(id, (await requireActor()).id); } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
+  try { await approvePr(id, (await requireActor()).id, new Date(), fd.getAll('catalog').map(String)); } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
   go(`/requests/${id}`, 'ok', '已核准，交給採購承辦開 PO');
 }
 
@@ -254,32 +266,119 @@ export async function rejectPrAction(fd: FormData) {
 export async function resubmitPrAction(fd: FormData) {
   const id = str(fd, 'id');
   try {
-    await resubmitPr(id, (await requireActor()).id, { neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: await prLines(fd) });
+    await resubmitPr(id, (await requireActor()).id, { neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: prLines(fd) });
   } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
   go(`/requests/${id}`, 'ok', '已補正重送');
 }
 
 export async function createPoAction(fd: FormData) {
   const prId = str(fd, 'prId');
-  let id = '';
+  let first = '', n = 0;
   try {
     const actor = await requireActor();
     const pr = await db.purchaseRequest.findUniqueOrThrow({ where: { id: prId }, include: { lines: true } });
-    const prices: Record<string, number> = {};
+    const lines = [];
     for (const l of pr.lines) {
+      let supplierId = str(fd, `sup_${l.id}`);
+      if (supplierId === '__new') {
+        const name = str(fd, `supname_${l.id}`);
+        if (!name) throw new Error(`${l.name}：請填新供應商名稱`);
+        supplierId = (await db.$transaction((tx) => supplierByName(tx, name))).id;
+      }
       const p = num(fd.get(`price_${l.id}`));
       if (Number.isNaN(p)) throw new Error(`${l.name}：請填單價`);
-      prices[l.id] = yuanToCents(p);
+      lines.push({ prLineId: l.id, supplierId, unitPrice: yuanToCents(p) });
     }
-    let supplierId = str(fd, 'supplierId');
-    if (!supplierId) {
-      const name = str(fd, 'supplierName');
-      if (!name) throw new Error('請選擇或輸入供應商');
-      supplierId = (await db.$transaction((tx) => supplierByName(tx, name))).id;
-    }
-    id = (await createPo({ prId, actorId: actor.id, supplierId, expectedAt: dateOrNull(fd, 'expectedAt'), note: str(fd, 'note'), prices })).id;
+    const pos = await createPos({ prId, actorId: actor.id, expectedAt: dateOrNull(fd, 'expectedAt'), note: str(fd, 'note'), lines });
+    first = pos[0].id; n = pos.length;
   } catch (e) { go(`/requests/${prId}`, 'error', errMsg(e)); }
-  go(`/orders/${id}`, 'ok', '已開 PO，到貨時在這裡點收');
+  if (n > 1) go(`/requests/${prId}`, 'ok', `已依供應商拆成 ${n} 張 PO`);
+  go(`/orders/${first}`, 'ok', '已開 PO，到貨時在這裡點收');
+}
+
+// ── 會計科目與可請購商品 ───────────────────────────────
+export async function setAccountUsersAction(fd: FormData) {
+  const id = str(fd, 'id');
+  await db.account.update({
+    where: { id },
+    data: { users: { set: fd.getAll('users').map((u) => ({ id: String(u) })) }, purchasable: fd.get('purchasable') === '1', code: opt(fd, 'code') },
+  });
+  go(`/catalog/${id}`, 'ok', '已更新科目設定');
+}
+
+export async function addProductAction(fd: FormData) {
+  const accountId = str(fd, 'accountId');
+  try {
+    const name = str(fd, 'name');
+    if (!name) throw new Error('請填品名');
+    const itemId = opt(fd, 'itemId');
+    const p = await db.product.create({ data: { accountId, name, spec: opt(fd, 'spec'), unit: itemId ? 'kg' : str(fd, 'unit') || '個', itemId } });
+    const sup = str(fd, 'supplier'), price = num(fd.get('price'));
+    if (sup) {
+      const s = await db.$transaction((tx) => supplierByName(tx, sup));
+      await db.productSupplier.create({ data: { productId: p.id, supplierId: s.id, price: Number.isNaN(price) ? 0 : yuanToCents(price), preferred: true } });
+    }
+  } catch (e) { go(`/catalog/${accountId}`, 'error', errMsg(e).includes('Unique') ? '這個科目已經有同名商品' : errMsg(e)); }
+  go(`/catalog/${accountId}`, 'ok', '已加入可請購清單');
+}
+
+export async function addProductSupplierAction(fd: FormData) {
+  const accountId = str(fd, 'accountId'), productId = str(fd, 'productId');
+  try {
+    const sup = str(fd, 'supplier'), price = num(fd.get('price'));
+    if (!sup || Number.isNaN(price)) throw new Error('請填供應商與單價');
+    const s = await db.$transaction((tx) => supplierByName(tx, sup));
+    await db.productSupplier.upsert({
+      where: { productId_supplierId: { productId, supplierId: s.id } }, update: { price: yuanToCents(price) }, create: { productId, supplierId: s.id, price: yuanToCents(price) },
+    });
+  } catch (e) { go(`/catalog/${accountId}`, 'error', errMsg(e)); }
+  go(`/catalog/${accountId}`, 'ok', '已更新報價');
+}
+
+export async function preferSupplierAction(fd: FormData) {
+  const accountId = str(fd, 'accountId'), productId = str(fd, 'productId');
+  await db.$transaction([
+    db.productSupplier.updateMany({ where: { productId }, data: { preferred: false } }),
+    db.productSupplier.update({ where: { id: str(fd, 'id') }, data: { preferred: true } }),
+  ]);
+  go(`/catalog/${accountId}`, 'ok', '已設為主要供應商');
+}
+
+export async function toggleProductAction(fd: FormData) {
+  const p = await db.product.findUniqueOrThrow({ where: { id: str(fd, 'id') } });
+  await db.product.update({ where: { id: p.id }, data: { active: !p.active } });
+  go(`/catalog/${p.accountId}`, 'ok', p.active ? '已停用，請購清單不再出現' : '已重新啟用');
+}
+
+export async function importCatalogAction(fd: FormData) {
+  let msg = '';
+  try {
+    const file = fd.get('file');
+    const text = file instanceof File && file.size ? await file.text() : str(fd, 'csv');
+    const { rows, errors } = parseCatalog(text);
+    if (!rows.length) throw new Error(errors.join('；') || '沒有資料');
+    const r = await importCatalog(rows);
+    msg = `匯入 ${r.accounts} 個科目、${r.products} 個商品、${r.prices} 筆報價${r.missingPeople.length ? `；找不到員工：${r.missingPeople.join('、')}` : ''}${errors.length ? `；${errors.length} 列略過` : ''}`;
+  } catch (e) { go('/catalog', 'error', errMsg(e)); }
+  go('/catalog', 'ok', msg);
+}
+
+export async function requestProductAction(fd: FormData) {
+  const back = str(fd, 'back') || '/catalog';
+  try {
+    const actor = await requireActor();
+    const price = num(fd.get('price'));
+    await requestProduct({
+      requesterId: actor.id, accountId: str(fd, 'accountId'), name: str(fd, 'name'), spec: str(fd, 'spec'), unit: str(fd, 'unit'),
+      supplierName: str(fd, 'supplier'), price: Number.isNaN(price) ? null : yuanToCents(price), itemId: opt(fd, 'itemId'), reason: str(fd, 'reason'),
+    });
+  } catch (e) { go(back, 'error', errMsg(e)); }
+  go(back, 'ok', '已送出新增商品申請，等據點主管核准');
+}
+
+export async function reviewProductRequestAction(fd: FormData) {
+  try { await reviewProductRequest(str(fd, 'id'), (await requireActor()).id, str(fd, 'decision') === 'approve', str(fd, 'note')); } catch (e) { go('/catalog', 'error', errMsg(e)); }
+  go('/catalog', 'ok', str(fd, 'decision') === 'approve' ? '已核准，商品已加入請購清單' : '已退回');
 }
 
 export async function receivePoAction(fd: FormData) {

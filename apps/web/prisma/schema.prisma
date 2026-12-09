@@ -19,13 +19,14 @@ enum ItemKind {
 }
 
 model Item {
-  id          String   @id @default(cuid())
-  name        String   @unique
+  id          String    @id @default(cuid())
+  name        String    @unique
   kind        ItemKind
-  marketPerKg Int      @default(0) // 參考市價（分/kg），市價分攤法使用
+  marketPerKg Int       @default(0) // 參考市價（分/kg），市價分攤法使用
   shelfDays   Int? // 預設保存天數
   lots        Lot[]
-  createdAt   DateTime @default(now())
+  createdAt   DateTime  @default(now())
+  products    Product[]
 }
 
 // ── 聯繫人：一個人或一家公司可以同時有多重身份（員工、供應商、客戶…）──
@@ -51,21 +52,24 @@ model Contact {
   org     Contact?      @relation("OrgMembers", fields: [orgId], references: [id])
   members Contact[]     @relation("OrgMembers")
 
-  interactions      Interaction[]      @relation("InteractionContact")
-  interactionsBy    Interaction[]      @relation("InteractionBy")
-  buyerOf           PurchaseCategory[] @relation("CategoryBuyers")
-  prRequested       PurchaseRequest[]  @relation("PrRequester")
-  prBuyer           PurchaseRequest[]  @relation("PrBuyer")
-  prApproved        PurchaseRequest[]  @relation("PrApprover")
-  poSupplier        PurchaseOrder[]    @relation("PoSupplier")
-  poBuyer           PurchaseOrder[]    @relation("PoBuyer")
-  receiptsSupplied  Receipt[]          @relation("ReceiptSupplier")
-  receiptsReceived  Receipt[]          @relation("ReceiptReceiver")
-  receiptsManaged   Receipt[]          @relation("ReceiptManager")
-  receiptsRequested Receipt[]          @relation("ReceiptRequester")
-  flowFrom          FlowEvent[]        @relation("FlowFrom")
-  flowTo            FlowEvent[]        @relation("FlowTo")
-  createdAt         DateTime           @default(now())
+  interactions      Interaction[]     @relation("InteractionContact")
+  interactionsBy    Interaction[]     @relation("InteractionBy")
+  accounts          Account[]         @relation("AccountUsers")
+  supplies          ProductSupplier[]
+  productReqs       ProductRequest[]  @relation("ProductReqRequester")
+  productReviews    ProductRequest[]  @relation("ProductReqReviewer")
+  prRequested       PurchaseRequest[] @relation("PrRequester")
+  prBuyer           PurchaseRequest[] @relation("PrBuyer")
+  prApproved        PurchaseRequest[] @relation("PrApprover")
+  poSupplier        PurchaseOrder[]   @relation("PoSupplier")
+  poBuyer           PurchaseOrder[]   @relation("PoBuyer")
+  receiptsSupplied  Receipt[]         @relation("ReceiptSupplier")
+  receiptsReceived  Receipt[]         @relation("ReceiptReceiver")
+  receiptsManaged   Receipt[]         @relation("ReceiptManager")
+  receiptsRequested Receipt[]         @relation("ReceiptRequester")
+  flowFrom          FlowEvent[]       @relation("FlowFrom")
+  flowTo            FlowEvent[]       @relation("FlowTo")
+  createdAt         DateTime          @default(now())
 
   @@index([name])
 }
@@ -89,13 +93,75 @@ model Interaction {
 }
 
 // ── 請購 → 核准 → 採購單 → 驗收（SOP 01–04）──
-model PurchaseCategory {
-  id      String            @id @default(cuid())
-  name    String            @unique
-  cadence String? // 盤點／採購週期
-  sort    Int               @default(0)
-  buyers  Contact[]         @relation("CategoryBuyers")
-  prs     PurchaseRequest[]
+/// 會計科目：請購權限與採購品都掛在科目底下，之後憑證、付款也沿用
+model Account {
+  id          String           @id @default(cuid())
+  name        String           @unique // 與費用總表「請款目的」相同
+  code        String?          @unique // 會計師科目代號（有的話）
+  kind        String           @default("費用") // 費用、資產、存貨
+  purchasable Boolean          @default(true) // 可請購；否＝只走請款（薪資、房租、水電…）
+  note        String?
+  sort        Int              @default(0)
+  users       Contact[]        @relation("AccountUsers")
+  products    Product[]
+  prLines     PrLine[]
+  poLines     PoLine[]
+  productReqs ProductRequest[]
+}
+
+/// 採購品：請購清單上可勾選的東西。食材類連到庫存品項（以 kg 計）
+model Product {
+  id        String            @id @default(cuid())
+  name      String
+  spec      String?
+  unit      String            @default("kg")
+  accountId String
+  account   Account           @relation(fields: [accountId], references: [id])
+  itemId    String?
+  item      Item?             @relation(fields: [itemId], references: [id])
+  active    Boolean           @default(true)
+  sort      Int               @default(0)
+  suppliers ProductSupplier[]
+  prLines   PrLine[]
+
+  @@unique([accountId, name])
+}
+
+/// 新增可請購商品申請：清單上沒有的品項，申請 → 據點主管核准 → 加入清單
+model ProductRequest {
+  id           String    @id @default(cuid())
+  name         String
+  spec         String?
+  unit         String    @default("個")
+  accountId    String
+  account      Account   @relation(fields: [accountId], references: [id])
+  supplierName String?
+  price        Int? // 分／單位（預估）
+  itemId       String? // 若是食材，對應庫存品項
+  reason       String?
+  requesterId  String
+  requester    Contact   @relation("ProductReqRequester", fields: [requesterId], references: [id])
+  status       String    @default("PENDING") // PENDING、APPROVED、REJECTED
+  reviewerId   String?
+  reviewer     Contact?  @relation("ProductReqReviewer", fields: [reviewerId], references: [id])
+  reviewNote   String?
+  productId    String?
+  createdAt    DateTime  @default(now())
+  decidedAt    DateTime?
+}
+
+/// 採購品 × 供應商：各家報價（每次開 PO 自動更新）
+model ProductSupplier {
+  id         String   @id @default(cuid())
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplierId String
+  supplier   Contact  @relation(fields: [supplierId], references: [id])
+  price      Int // 分／單位
+  preferred  Boolean  @default(false)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([productId, supplierId])
 }
 
 enum PrStatus {
@@ -107,34 +173,38 @@ enum PrStatus {
 }
 
 model PurchaseRequest {
-  id          String           @id @default(cuid())
-  no          String           @unique
-  categoryId  String
-  category    PurchaseCategory @relation(fields: [categoryId], references: [id])
+  id          String          @id @default(cuid())
+  no          String          @unique
   requesterId String
-  requester   Contact          @relation("PrRequester", fields: [requesterId], references: [id])
+  requester   Contact         @relation("PrRequester", fields: [requesterId], references: [id])
   buyerId     String?
-  buyer       Contact?         @relation("PrBuyer", fields: [buyerId], references: [id])
+  buyer       Contact?        @relation("PrBuyer", fields: [buyerId], references: [id])
   approverId  String?
-  approver    Contact?         @relation("PrApprover", fields: [approverId], references: [id])
-  status      PrStatus         @default(SUBMITTED)
+  approver    Contact?        @relation("PrApprover", fields: [approverId], references: [id])
+  status      PrStatus        @default(SUBMITTED)
   neededBy    DateTime?
+  dept        String? // 申請部門：淡水、內湖387…
   basis       String? // 盤點依據／需求說明
   rejectNote  String?
-  submittedAt DateTime         @default(now())
+  submittedAt DateTime        @default(now())
   decidedAt   DateTime?
   lines       PrLine[]
   orders      PurchaseOrder[]
 }
 
 model PrLine {
-  id     String          @id @default(cuid())
-  prId   String
-  pr     PurchaseRequest @relation(fields: [prId], references: [id], onDelete: Cascade)
-  itemId String? // 食材品項（以 kg 計）；設備、雜項可留空
-  name   String
-  qty    Float
-  unit   String          @default("kg")
+  id         String          @id @default(cuid())
+  prId       String
+  pr         PurchaseRequest @relation(fields: [prId], references: [id], onDelete: Cascade)
+  accountId  String
+  account    Account         @relation(fields: [accountId], references: [id])
+  productId  String? // 空白＝臨時品項（清單上沒有）
+  product    Product?        @relation(fields: [productId], references: [id])
+  supplierId String? // 建議供應商
+  itemId     String? // 食材品項（以 kg 計）
+  name       String
+  qty        Float
+  unit       String          @default("kg")
 }
 
 enum PoStatus {
@@ -165,12 +235,15 @@ model PoLine {
   id          String        @id @default(cuid())
   poId        String
   po          PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  prLineId    String?
   itemId      String?
   name        String
   qty         Float
   unit        String        @default("kg")
   unitPrice   Int // 分／單位
   receivedQty Float         @default(0)
+  account     Account?      @relation(fields: [accountId], references: [id])
+  accountId   String?
 }
 
 /// 交接紀錄：誰在什麼時候交給誰、期限、備註（SOP 交接必填）

@@ -20,7 +20,9 @@ export async function nodeStatus(now = new Date()): Promise<Partial<Record<NodeK
   const low = menu.filter((m) => { const c = costs.get(m.recipeId); return c && Number.isFinite(c.cost) && margin(m.priceInclTax, c.cost).foodCost > 0.35; }).length;
   const missing = [...costs.values()].filter((c) => c.missing.length).length;
   const d = (x: Date) => `${x.getMonth() + 1}/${x.getDate()}`;
+  const noUser = await db.account.count({ where: { purchasable: true, users: { none: {} } } });
   return {
+    catalog: todo.productReqs.length ? { text: `${todo.productReqs.length} 件新增商品待審`, count: todo.productReqs.length, warn: true } : noUser ? { text: `${noUser} 個科目未指定人員` } : { text: '權限已設定' },
     contacts: follow ? { text: `${follow} 件待跟進`, count: follow, warn: true } : { text: `${contacts} 位` },
     requests: todo.submitted.length
       ? { text: `${todo.submitted.length} 張待核准`, count: todo.submitted.length, warn: todo.lateApprove.length > 0 }

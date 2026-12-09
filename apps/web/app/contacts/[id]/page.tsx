@@ -3,6 +3,7 @@ import { notFound } from 'next/navigation';
 import { db } from '@/lib/db';
 import { CHANNELS, PR_STATUS, PO_STATUS, roleName } from '@/lib/contacts';
 import { fmtKg, fmtYuan } from '@/lib/units';
+import { prAccounts } from '@/lib/purchasing';
 import { FlowNav } from '@/components/flownav';
 import { ContactFields } from '@/components/contact-form';
 import { Flash, type SP } from '../../flash';
@@ -17,15 +18,18 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
   const c = await db.contact.findUnique({
     where: { id },
     include: {
-      org: true, members: true, buyerOf: true,
+      org: true, members: true, accounts: true,
       interactions: { orderBy: { at: 'desc' }, include: { by: true } },
-      prRequested: { orderBy: { submittedAt: 'desc' }, take: 10, include: { category: true } },
+      prRequested: { orderBy: { submittedAt: 'desc' }, take: 10, include: { lines: { include: { account: true } } } },
       poSupplier: { orderBy: { orderedAt: 'desc' }, take: 10 },
       receiptsSupplied: { orderBy: { at: 'desc' }, take: 8, include: { lines: true } },
     },
   });
   if (!c) notFound();
-  const orgs = await db.contact.findMany({ where: { isOrg: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } });
+  const [orgs, accounts] = await Promise.all([
+    db.contact.findMany({ where: { isOrg: true }, orderBy: { name: 'asc' }, select: { id: true, name: true } }),
+    db.account.findMany({ where: { purchasable: true }, orderBy: [{ sort: 'asc' }, { name: 'asc' }] }),
+  ]);
   const items = new Map((await db.item.findMany()).map((i) => [i.id, i.name]));
   const now = new Date();
   return (
@@ -37,7 +41,7 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
         {c.isOrg && <span className="pill">公司</span>}
         {c.roles.map((r) => <span key={r} className="pill">{roleName(r)}</span>)}
         {c.duties.map((d) => <span key={d} className="pill ok">{d}</span>)}
-        {c.buyerOf.map((b) => <span key={b.id} className="pill ok">採購人：{b.name}</span>)}
+        {c.accounts.map((b) => <span key={b.id} className="pill ok">可請購：{b.name}</span>)}
       </div>
       <p className="lede">
         {[c.phone, c.lineId && `LINE ${c.lineId}`, c.email].filter(Boolean).join('・') || '尚未留聯絡方式'}
@@ -91,8 +95,8 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
       {c.prRequested.length > 0 && <>
         <h2>提出的請購</h2>
         <div className="panel scroll"><table>
-          <thead><tr><th>請購單</th><th>類別</th><th>送出</th><th>狀態</th></tr></thead>
-          <tbody>{c.prRequested.map((p) => <tr key={p.id}><td><Link href={`/requests/${p.id}`}>{p.no}</Link></td><td>{p.category.name}</td><td>{p.submittedAt.toLocaleDateString('zh-TW')}</td><td>{PR_STATUS[p.status]}</td></tr>)}</tbody>
+          <thead><tr><th>請購單</th><th>會計科目</th><th>送出</th><th>狀態</th></tr></thead>
+          <tbody>{c.prRequested.map((p) => <tr key={p.id}><td><Link href={`/requests/${p.id}`}>{p.no}</Link></td><td>{prAccounts(p)}</td><td>{p.submittedAt.toLocaleDateString('zh-TW')}</td><td>{PR_STATUS[p.status]}</td></tr>)}</tbody>
         </table></div>
       </>}
 
@@ -100,7 +104,7 @@ export default async function ContactPage({ params, searchParams }: { params: Pr
         <summary style={{ cursor: 'pointer', minHeight: 32 }}>編輯資料與身份</summary>
         <form action={updateContactAction} style={{ marginTop: 12 }}>
           <input type="hidden" name="id" value={c.id} />
-          <ContactFields c={c} orgs={orgs} />
+          <ContactFields c={c} orgs={orgs} accounts={c.roles.includes('EMPLOYEE') ? accounts : undefined} mine={c.accounts.map((a) => a.id)} />
           <p><button type="submit">儲存</button></p>
         </form>
       </details>

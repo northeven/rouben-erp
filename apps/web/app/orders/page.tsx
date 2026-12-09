@@ -2,6 +2,7 @@ import Link from 'next/link';
 import type { PoStatus } from '@prisma/client';
 import { db } from '@/lib/db';
 import { PO_STATUS } from '@/lib/contacts';
+import { prAccounts } from '@/lib/purchasing';
 import { fmtYuan } from '@/lib/units';
 import { FlowNav } from '@/components/flownav';
 import { Flash, type SP } from '../flash';
@@ -17,7 +18,7 @@ export default async function Orders({ searchParams }: { searchParams: SP }) {
   const tab = TABS.find(([k]) => k === sp.tab) ?? TABS[0];
   const [list, waiting] = await Promise.all([
     db.purchaseOrder.findMany({ where: tab[2] ? { status: { in: tab[2] } } : {}, orderBy: { orderedAt: 'desc' }, take: 100, include: { supplier: true, lines: true, buyer: true } }),
-    db.purchaseRequest.findMany({ where: { status: 'APPROVED' }, include: { category: true, lines: true }, orderBy: { decidedAt: 'asc' } }),
+    db.purchaseRequest.findMany({ where: { status: 'APPROVED' }, include: { lines: { include: { account: true } } }, orderBy: { decidedAt: 'asc' } }),
   ]);
   const now = new Date();
   return (
@@ -29,7 +30,7 @@ export default async function Orders({ searchParams }: { searchParams: SP }) {
       {waiting.length > 0 && <>
         <h2>待開 PO 的請購（{waiting.length}）</h2>
         <div className="cards">{waiting.map((p) => (
-          <Link key={p.id} href={`/requests/${p.id}`} className="card"><b>{p.no}　{p.category.name}</b>
+          <Link key={p.id} href={`/requests/${p.id}`} className="card"><b>{p.no}　{prAccounts(p)}</b>
             <div className="meta">{p.lines.map((l) => `${l.name} ${l.qty}${l.unit}`).join('、')}</div>
             <div className="meta">核准於 {p.decidedAt?.toLocaleString('zh-TW', { hour12: false })}</div></Link>
         ))}</div>

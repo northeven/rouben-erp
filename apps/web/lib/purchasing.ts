@@ -4,7 +4,7 @@
  */
 import type { Contact } from '@prisma/client';
 import { db } from './db';
-import { addDays, writeReceipt, type Tx } from './services';
+import { addDays, writeReceipt, supplierByName, type Tx } from './services';
 
 export const DUTY = {
   MANAGER: '據點主管',
@@ -27,32 +27,56 @@ async function firstWithDuty(tx: Tx, duty: string) {
   return tx.contact.findFirst({ where: { duties: { has: duty } }, orderBy: { createdAt: 'asc' } });
 }
 
-export interface PrLineInput { itemId?: string | null; name: string; qty: number; unit: string }
+export interface PrLineInput {
+  productId?: string | null; // 清單上的採購品；空白＝臨時品項
+  accountId?: string;        // 臨時品項必填；清單品項由採購品帶出
+  supplierId?: string | null;
+  name?: string;
+  qty: number;
+  unit?: string;
+}
 
-function checkLines(lines: PrLineInput[]) {
-  if (!lines.length) throw new Error('至少要有一個品項');
+/** 這個人可以請購哪些科目：據點主管看全部，其他人依綁定的會計科目 */
+export async function allowedAccounts(client: Tx | typeof db, contactId: string) {
+  const c = await client.contact.findUniqueOrThrow({ where: { id: contactId }, include: { accounts: true } });
+  if (hasDuty(c, DUTY.MANAGER)) return client.account.findMany({ where: { purchasable: true }, orderBy: [{ sort: 'asc' }, { name: 'asc' }] });
+  return c.accounts.filter((a) => a.purchasable).sort((x, y) => x.sort - y.sort || x.name.localeCompare(y.name));
+}
+
+/** 把勾選結果整理成請購明細，並檢查科目權限 */
+async function resolveLines(tx: Tx, requesterId: string, lines: PrLineInput[]) {
+  if (!lines.length) throw new Error('至少要勾選一個品項');
+  const allowed = new Set((await allowedAccounts(tx, requesterId)).map((a) => a.id));
+  const out = [];
   for (const l of lines) {
-    if (!l.name.trim()) throw new Error('品項名稱不可空白');
-    if (!(l.qty > 0)) throw new Error(`${l.name}：數量要大於 0`);
+    if (!(l.qty > 0)) throw new Error(`${l.name ?? '品項'}：數量要大於 0`);
+    if (l.productId) {
+      const p = await tx.product.findUniqueOrThrow({ where: { id: l.productId }, include: { account: true, suppliers: true } });
+      if (!allowed.has(p.accountId)) throw new Error(`「${p.name}」屬於 ${p.account.code} ${p.account.name}，不在你的請購科目內`);
+      const sup = l.supplierId ?? (p.suppliers.find((s) => s.preferred) ?? [...p.suppliers].sort((x, y) => x.price - y.price)[0])?.supplierId ?? null;
+      out.push({ accountId: p.accountId, productId: p.id, supplierId: sup, itemId: p.itemId, name: p.name, qty: l.qty, unit: p.unit });
+    } else {
+      const name = (l.name ?? '').trim();
+      if (!name) throw new Error('臨時品項要填名稱');
+      if (!l.accountId) throw new Error(`臨時品項「${name}」要選會計科目`);
+      if (!allowed.has(l.accountId)) throw new Error(`臨時品項「${name}」的科目不在你的請購科目內`);
+      out.push({ accountId: l.accountId, productId: null, supplierId: l.supplierId ?? null, itemId: null, name, qty: l.qty, unit: (l.unit ?? '').trim() || '個' });
+    }
   }
+  return out;
 }
 
 // ── 01 發出請購 ─────────────────────────────────────────
-export async function createPr(input: {
-  categoryId: string; requesterId: string; neededBy?: Date | null; basis?: string; lines: PrLineInput[]; at?: Date;
-}) {
-  checkLines(input.lines);
+export async function createPr(input: { requesterId: string; dept?: string; neededBy?: Date | null; basis?: string; lines: PrLineInput[]; at?: Date }) {
   if (!input.neededBy) throw new Error('請填需求日（SOP：品項、數量及需求日必填）');
   const at = input.at ?? new Date();
   return db.$transaction(async (tx) => {
-    const cat = await tx.purchaseCategory.findUniqueOrThrow({ where: { id: input.categoryId }, include: { buyers: true } });
+    const lines = await resolveLines(tx, input.requesterId, input.lines);
     const manager = await firstWithDuty(tx, DUTY.MANAGER);
-    const buyer = cat.buyers.find((b) => b.id === input.requesterId) ?? cat.buyers[0] ?? manager;
     const pr = await tx.purchaseRequest.create({
       data: {
-        no: await nextNo(tx, 'PR', at), categoryId: cat.id, requesterId: input.requesterId, buyerId: buyer?.id ?? null,
-        neededBy: input.neededBy, basis: input.basis || null, submittedAt: at,
-        lines: { create: input.lines.map((l) => ({ itemId: l.itemId || null, name: l.name.trim(), qty: l.qty, unit: l.unit || 'kg' })) },
+        no: await nextNo(tx, 'PR', at), requesterId: input.requesterId, buyerId: input.requesterId, dept: input.dept || null,
+        neededBy: input.neededBy, basis: input.basis || null, submittedAt: at, lines: { create: lines },
       },
     });
     await tx.flowEvent.create({
@@ -63,14 +87,22 @@ export async function createPr(input: {
 }
 
 // ── 02 請購核准／退回／重送 ─────────────────────────────
-export async function approvePr(prId: string, actorId: string, at = new Date()) {
+/** 核准；addToCatalog：把臨時品項加進該科目的採購品清單 */
+export async function approvePr(prId: string, actorId: string, at = new Date(), addToCatalog: string[] = []) {
   return db.$transaction(async (tx) => {
     const [pr, actor] = await Promise.all([
-      tx.purchaseRequest.findUniqueOrThrow({ where: { id: prId } }),
+      tx.purchaseRequest.findUniqueOrThrow({ where: { id: prId }, include: { lines: true } }),
       tx.contact.findUniqueOrThrow({ where: { id: actorId } }),
     ]);
     if (!hasDuty(actor, DUTY.MANAGER)) throw new Error(`只有${DUTY.MANAGER}可以核准請購`);
     if (pr.status !== 'SUBMITTED') throw new Error('這張請購單不在待核准狀態');
+    for (const l of pr.lines.filter((x) => !x.productId && addToCatalog.includes(x.id))) {
+      const p = await tx.product.upsert({
+        where: { accountId_name: { accountId: l.accountId, name: l.name } }, update: { active: true },
+        create: { accountId: l.accountId, name: l.name, unit: l.unit },
+      });
+      await tx.prLine.update({ where: { id: l.id }, data: { productId: p.id } });
+    }
     await tx.purchaseRequest.update({ where: { id: prId }, data: { status: 'APPROVED', approverId: actorId, decidedAt: at } });
     const clerk = await firstWithDuty(tx, DUTY.PO_CLERK);
     await tx.flowEvent.create({
@@ -96,17 +128,17 @@ export async function rejectPr(prId: string, actorId: string, note: string, at =
 }
 
 export async function resubmitPr(prId: string, actorId: string, input: { neededBy?: Date | null; basis?: string; lines: PrLineInput[] }, at = new Date()) {
-  checkLines(input.lines);
   return db.$transaction(async (tx) => {
     const pr = await tx.purchaseRequest.findUniqueOrThrow({ where: { id: prId } });
     if (pr.status !== 'REJECTED') throw new Error('只有被退回的請購單可以修改重送');
+    const lines = await resolveLines(tx, pr.requesterId, input.lines);
     await tx.prLine.deleteMany({ where: { prId } });
     await tx.purchaseRequest.update({
       where: { id: prId },
       data: {
         status: 'SUBMITTED', submittedAt: at, decidedAt: null, rejectNote: null, approverId: null,
         neededBy: input.neededBy ?? pr.neededBy, basis: input.basis ?? pr.basis,
-        lines: { create: input.lines.map((l) => ({ itemId: l.itemId || null, name: l.name.trim(), qty: l.qty, unit: l.unit || 'kg' })) },
+        lines: { create: lines },
       },
     });
     const manager = await firstWithDuty(tx, DUTY.MANAGER);
@@ -116,10 +148,10 @@ export async function resubmitPr(prId: string, actorId: string, input: { neededB
   });
 }
 
-// ── 03 開 PO／下訂 ──────────────────────────────────────
-export async function createPo(input: {
-  prId: string; actorId: string; supplierId: string; expectedAt?: Date | null; note?: string;
-  prices: Record<string, number>; // prLineId → 分／單位
+// ── 03 開 PO／下訂：依供應商自動拆成多張 ─────────────────
+export async function createPos(input: {
+  prId: string; actorId: string; expectedAt?: Date | null; note?: string;
+  lines: { prLineId: string; supplierId: string; unitPrice: number }[]; // 分／單位
   at?: Date;
 }) {
   const at = input.at ?? new Date();
@@ -130,23 +162,47 @@ export async function createPo(input: {
     ]);
     if (!hasDuty(actor, DUTY.PO_CLERK)) throw new Error(`只有${DUTY.PO_CLERK}可以開採購單`);
     if (pr.status !== 'APPROVED') throw new Error('請購單核准後才能開 PO');
+    const pick = new Map(input.lines.map((l) => [l.prLineId, l]));
     for (const l of pr.lines) {
-      const p = input.prices[l.id];
-      if (!(p >= 0)) throw new Error(`${l.name}：請填單價`);
+      const c = pick.get(l.id);
+      if (!c?.supplierId) throw new Error(`${l.name}：請選供應商`);
+      if (!(c.unitPrice >= 0)) throw new Error(`${l.name}：請填單價`);
     }
-    const po = await tx.purchaseOrder.create({
-      data: {
-        no: await nextNo(tx, 'PO', at), prId: pr.id, supplierId: input.supplierId, buyerId: input.actorId,
-        expectedAt: input.expectedAt ?? pr.neededBy, note: input.note || null, orderedAt: at,
-        lines: { create: pr.lines.map((l) => ({ itemId: l.itemId, name: l.name, qty: l.qty, unit: l.unit, unitPrice: input.prices[l.id] })) },
-      },
-    });
+    const bySupplier = new Map<string, typeof pr.lines>();
+    for (const l of pr.lines) {
+      const sid = pick.get(l.id)!.supplierId;
+      bySupplier.set(sid, [...(bySupplier.get(sid) ?? []), l]);
+    }
+    const pos = [];
+    for (const [supplierId, lines] of bySupplier) {
+      const po = await tx.purchaseOrder.create({
+        data: {
+          no: await nextNo(tx, 'PO', at), prId: pr.id, supplierId, buyerId: input.actorId,
+          expectedAt: input.expectedAt ?? pr.neededBy, note: input.note || null, orderedAt: at,
+          lines: {
+            create: lines.map((l) => ({
+              prLineId: l.id, accountId: l.accountId, itemId: l.itemId, name: l.name, qty: l.qty, unit: l.unit, unitPrice: pick.get(l.id)!.unitPrice,
+            })),
+          },
+        },
+        include: { supplier: true },
+      });
+      // 更新報價：下次請購、開單會帶出這次的價格
+      for (const l of lines) {
+        if (!l.productId) continue;
+        const price = pick.get(l.id)!.unitPrice;
+        await tx.productSupplier.upsert({
+          where: { productId_supplierId: { productId: l.productId, supplierId } }, update: { price }, create: { productId: l.productId, supplierId, price },
+        });
+      }
+      await tx.flowEvent.create({
+        data: { docType: 'PO', docId: po.id, step: '03', action: '開 PO 下訂', fromId: input.actorId, toId: supplierId, dueAt: po.expectedAt, note: input.note || null, at },
+      });
+      pos.push(po);
+    }
     await tx.purchaseRequest.update({ where: { id: pr.id }, data: { status: 'ORDERED' } });
-    await tx.flowEvent.create({ data: { docType: 'PR', docId: pr.id, step: '03', action: `開 PO ${po.no}`, fromId: input.actorId, at } });
-    await tx.flowEvent.create({
-      data: { docType: 'PO', docId: po.id, step: '03', action: '開 PO 下訂', fromId: input.actorId, toId: input.supplierId, dueAt: po.expectedAt, note: input.note || null, at },
-    });
-    return po;
+    await tx.flowEvent.create({ data: { docType: 'PR', docId: pr.id, step: '03', action: `開 PO ${pos.map((p) => `${p.no}（${p.supplier.name}）`).join('、')}`, fromId: input.actorId, at } });
+    return pos;
   });
 }
 
@@ -219,19 +275,23 @@ export async function signReceipt(receiptId: string, actorId: string, as: 'reque
   });
 }
 
+/** 請購單涉及的科目名稱 */
+export const prAccounts = (pr: { lines: { account: { name: string } }[] }) => [...new Set(pr.lines.map((l) => l.account.name))].join('、');
+
 export const receiptSigned = (r: { receivedById: string | null; requesterSignedAt: Date | null; managerSignedAt: Date | null }) =>
   [!!r.receivedById, !!r.requesterSignedAt, !!r.managerSignedAt].filter(Boolean).length;
 
 // ── 流程逾時與待辦（首頁地圖、警示用）────────────────────
 export async function purchasingTodo(now = new Date()) {
-  const [submitted, approved, openPo, unsigned] = await Promise.all([
-    db.purchaseRequest.findMany({ where: { status: 'SUBMITTED' }, include: { category: true, requester: true } }),
-    db.purchaseRequest.findMany({ where: { status: 'APPROVED' }, include: { category: true } }),
+  const [submitted, approved, openPo, unsigned, productReqs] = await Promise.all([
+    db.purchaseRequest.findMany({ where: { status: 'SUBMITTED' }, include: { requester: true, lines: { include: { account: true } } } }),
+    db.purchaseRequest.findMany({ where: { status: 'APPROVED' }, include: { lines: { include: { account: true } } } }),
     db.purchaseOrder.findMany({ where: { status: { in: ['ORDERED', 'PARTIAL'] } }, include: { supplier: true } }),
     db.receipt.findMany({ where: { poId: { not: null }, OR: [{ requesterSignedAt: null }, { managerSignedAt: null }] }, include: { po: true, supplier: true } }),
+    db.productRequest.findMany({ where: { status: 'PENDING' }, include: { requester: true, account: true } }),
   ]);
   return {
-    submitted, approved, openPo, unsigned,
+    submitted, approved, openPo, unsigned, productReqs,
     lateApprove: submitted.filter((p) => now.getTime() - p.submittedAt.getTime() > 2 * HOUR),
     lateOrder: approved.filter((p) => p.decidedAt && now.getTime() - p.decidedAt.getTime() > 24 * HOUR),
     lateDelivery: openPo.filter((p) => p.expectedAt && p.expectedAt < now),
@@ -243,14 +303,58 @@ export async function flowAlerts(now = new Date()) {
   const t = await purchasingTodo(now);
   const out: { kind: string; title: string; body: string; href?: string }[] = [];
   const hrs = (d: Date) => Math.floor((now.getTime() - d.getTime()) / HOUR);
-  for (const p of t.lateApprove) out.push({ kind: '請購逾時', href: `/requests/${p.id}`, title: `${p.no} ${p.category.name} 已等核准 ${hrs(p.submittedAt)} 小時`, body: `申請人 ${p.requester.name}。SOP：收件 2 工作小時內回應。` });
-  for (const p of t.lateOrder) out.push({ kind: '開 PO 逾時', href: `/requests/${p.id}`, title: `${p.no} ${p.category.name} 核准後 ${hrs(p.decidedAt!)} 小時還沒開 PO`, body: 'SOP：核准後 1 工作日內開 PO 下訂。' });
+  for (const p of t.lateApprove) out.push({ kind: '請購逾時', href: `/requests/${p.id}`, title: `${p.no} ${prAccounts(p)} 已等核准 ${hrs(p.submittedAt)} 小時`, body: `申請人 ${p.requester.name}。SOP：收件 2 工作小時內回應。` });
+  for (const p of t.lateOrder) out.push({ kind: '開 PO 逾時', href: `/requests/${p.id}`, title: `${p.no} ${prAccounts(p)} 核准後 ${hrs(p.decidedAt!)} 小時還沒開 PO`, body: 'SOP：核准後 1 工作日內開 PO 下訂。' });
   for (const p of t.lateDelivery) out.push({ kind: '交期延誤', href: `/orders/${p.id}`, title: `${p.no} ${p.supplier.name} 已過交期`, body: `預計 ${p.expectedAt!.toLocaleDateString('zh-TW')} 到貨${p.status === 'PARTIAL' ? '，目前只到一部分' : ''}。` });
   for (const r of t.unsigned) {
     const miss = [!r.requesterSignedAt && '申請人', !r.managerSignedAt && '據點主管'].filter(Boolean).join('、');
     out.push({ kind: '待簽核', href: `/orders/${r.poId}`, title: `${r.po?.no} ${r.supplier.name} 驗收缺 ${miss} 簽名`, body: 'SOP：收齊三簽才算完成驗收，1 工作日內完成覆核。' });
   }
+  for (const r of t.productReqs) out.push({ kind: '新增商品', href: '/catalog', title: `${r.requester.name} 申請新增「${r.name}」`, body: `科目：${r.account.name}${r.reason ? `。${r.reason}` : ''}` });
   const follow = await db.interaction.findMany({ where: { followUpDone: false, followUpAt: { lte: now } }, include: { contact: true }, orderBy: { followUpAt: 'asc' } });
   for (const f of follow) out.push({ kind: '待跟進', href: `/contacts/${f.contactId}`, title: `跟進 ${f.contact.name}`, body: f.summary });
   return out;
+}
+
+// ── 新增可請購商品：申請 → 據點主管核准 → 加入清單 ─────────────
+export async function requestProduct(input: {
+  requesterId: string; accountId: string; name: string; spec?: string; unit?: string; supplierName?: string; price?: number | null; itemId?: string | null; reason?: string;
+}) {
+  const name = input.name.trim();
+  if (!name) throw new Error('請填商品名稱');
+  const allowed = new Set((await allowedAccounts(db, input.requesterId)).map((a) => a.id));
+  if (!allowed.has(input.accountId)) throw new Error('只能申請自己請購科目底下的商品');
+  const dup = await db.product.findUnique({ where: { accountId_name: { accountId: input.accountId, name } } });
+  if (dup?.active) throw new Error(`「${name}」已經在清單上`);
+  return db.productRequest.create({
+    data: {
+      requesterId: input.requesterId, accountId: input.accountId, name, spec: input.spec || null, unit: input.itemId ? 'kg' : (input.unit || '個'),
+      supplierName: input.supplierName?.trim() || null, price: input.price ?? null, itemId: input.itemId || null, reason: input.reason || null,
+    },
+  });
+}
+
+export async function reviewProductRequest(id: string, actorId: string, approve: boolean, note = '', at = new Date()) {
+  return db.$transaction(async (tx) => {
+    const [r, actor] = await Promise.all([tx.productRequest.findUniqueOrThrow({ where: { id } }), tx.contact.findUniqueOrThrow({ where: { id: actorId } })]);
+    if (!hasDuty(actor, DUTY.MANAGER)) throw new Error(`只有${DUTY.MANAGER}可以審核新增商品`);
+    if (r.status !== 'PENDING') throw new Error('這筆申請已處理');
+    if (!approve) {
+      if (!note.trim()) throw new Error('退回請寫原因');
+      return tx.productRequest.update({ where: { id }, data: { status: 'REJECTED', reviewerId: actorId, reviewNote: note, decidedAt: at } });
+    }
+    const p = await tx.product.upsert({
+      where: { accountId_name: { accountId: r.accountId, name: r.name } },
+      update: { active: true, spec: r.spec ?? undefined, unit: r.unit, itemId: r.itemId ?? undefined },
+      create: { accountId: r.accountId, name: r.name, spec: r.spec, unit: r.unit, itemId: r.itemId },
+    });
+    if (r.supplierName) {
+      const s = await supplierByName(tx, r.supplierName);
+      await tx.productSupplier.upsert({
+        where: { productId_supplierId: { productId: p.id, supplierId: s.id } }, update: r.price != null ? { price: r.price } : {},
+        create: { productId: p.id, supplierId: s.id, price: r.price ?? 0, preferred: true },
+      });
+    }
+    return tx.productRequest.update({ where: { id }, data: { status: 'APPROVED', reviewerId: actorId, reviewNote: note || null, decidedAt: at, productId: p.id } });
+  });
 }

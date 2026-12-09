@@ -1,7 +1,7 @@
-import type { Contact } from '@prisma/client';
+import type { Account, Contact } from '@prisma/client';
 import { ROLES, DUTIES } from '@/lib/contacts';
 
-export function ContactFields({ c, orgs }: { c?: Contact; orgs: { id: string; name: string }[] }) {
+export function ContactFields({ c, orgs, accounts, mine = [] }: { c?: Contact; orgs: { id: string; name: string }[]; accounts?: Account[]; mine?: string[] }) {
   return (
     <>
       <div className="grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(13em,1fr))', gap: 12 }}>
@@ -24,6 +24,13 @@ export function ContactFields({ c, orgs }: { c?: Contact; orgs: { id: string; na
         <legend className="note">職務（員工用，決定誰能核准、開 PO、簽核）</legend>
         <div className="checks">{DUTIES.map((d) => <label key={d}><input type="checkbox" name="duties" value={d} defaultChecked={c?.duties.includes(d)} />{d}</label>)}</div>
       </fieldset>
+      {accounts && (
+        <fieldset style={{ border: 0, padding: 0, margin: '10px 0 0' }}>
+          <legend className="note">可請購的會計科目（權限：請購清單只會出現這些科目的商品）</legend>
+          <input type="hidden" name="hasAccounts" value="1" />
+          <div className="checks">{accounts.map((a) => <label key={a.id}><input type="checkbox" name="accounts" value={a.id} defaultChecked={mine.includes(a.id)} />{a.name}</label>)}</div>
+        </fieldset>
+      )}
       <div style={{ marginTop: 12 }}><label htmlFor="note">備註</label><input id="note" name="note" defaultValue={c?.note ?? ''} /></div>
     </>
   );

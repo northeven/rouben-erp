@@ -4,14 +4,16 @@
  */
 import { db } from '../lib/db';
 import { runBreakdown, importSales } from '../lib/services';
-import { createPr, approvePr, rejectPr, createPo, receivePo, signReceipt } from '../lib/purchasing';
+import { createPr, approvePr, rejectPr, createPos, receivePo, signReceipt, requestProduct, reviewProductRequest } from '../lib/purchasing';
+import { supplierByName } from '../lib/services';
+import { ACCOUNTS, accountKind } from '../lib/haloe';
 import type { PosRow } from '../lib/csv';
 
 const day = (n: number, h = 10) => { const d = new Date(); d.setDate(d.getDate() + n); d.setHours(h, 0, 0, 0); return d; };
 
 async function main() {
   await db.$executeRawUnsafe(
-    'TRUNCATE "SaleLine","Sale","StockMove","Lot","BreakdownRun","ReceiptLine","Receipt","FlowEvent","PoLine","PurchaseOrder","PrLine","PurchaseRequest","PurchaseCategory","Interaction","Contact","BreakdownTemplateOutput","BreakdownTemplate","MenuItem","RecipeLine","Recipe","Item" CASCADE',
+    'TRUNCATE "SaleLine","Sale","StockMove","Lot","BreakdownRun","ReceiptLine","Receipt","FlowEvent","PoLine","PurchaseOrder","PrLine","PurchaseRequest","ProductRequest","ProductSupplier","Product","Account","Interaction","Contact","BreakdownTemplateOutput","BreakdownTemplate","MenuItem","RecipeLine","Recipe","Item" CASCADE',
   );
 
   // ── 聯繫人：員工（依 Haloe 請採購 SOP 的角色）、供應商、客戶；一人可多重身份 ──
@@ -39,15 +41,6 @@ async function main() {
   await person('陳先生', { roles: ['CUSTOMER'], phone: '0988-555-666', note: 'VIP，每月包場一次，不吃豬' });
   await person('張小姐', { roles: ['CUSTOMER', 'EMPLOYEE'], phone: '0922-777-888', note: '週末兼職外場，也常帶家人來用餐' });
 
-  const cats: Record<string, string> = {};
-  const cat = async (name: string, buyers: string[], cadence: string | null, sort: number) =>
-    (cats[name] = (await db.purchaseCategory.create({ data: { name, cadence, sort, buyers: { connect: buyers.map((b) => ({ id: ppl[b] })) } } })).id);
-  await cat('肉類／海鮮', ['Angelina'], '每週盤點與採購一次', 1);
-  await cat('蔬菜／麵包／調味品', ['阿佑'], '每 2～3 天盤點', 2);
-  await cat('修繕／設備', ['CY'], null, 3);
-  await cat('系統訂閱／行銷', ['Sho', 'Sonia'], null, 4);
-  await cat('雜項購置', ['佩純'], null, 5);
-
   const it: Record<string, string> = {};
   const items: [string, 'PRIMAL' | 'CUT' | 'TRIM' | 'BYPRODUCT' | 'INGREDIENT', number, number][] = [
     ['牛腱（澳洲穀飼）', 'PRIMAL', 480, 5], ['豬五花原條', 'PRIMAL', 220, 4], ['美國無骨牛小排', 'PRIMAL', 1150, 7],
@@ -70,16 +63,65 @@ async function main() {
   const tBelly = await tpl('五花燒肉片', '豬五花原條', [['燒肉五花片', 0.7], ['五花邊肉', 0.15], ['豬皮', 0.06]]);
   const tRib = await tpl('牛小排燒肉片', '美國無骨牛小排', [['牛小排燒肉片', 0.78], ['牛小排邊肉', 0.12], ['牛油', 0.06]]);
 
+  // ── 會計科目（費用總表的請款目的）與可請購商品 ──
+  const acc: Record<string, string> = {};
+  for (const [i, [name, purchasable, users]] of ACCOUNTS.entries()) {
+    acc[name] = (await db.account.create({
+      data: { name, purchasable, kind: accountKind(name), sort: i, users: { connect: users.filter((u) => ppl[u]).map((u) => ({ id: ppl[u] })) } },
+    })).id;
+  }
+  const prod: Record<string, string> = {};
+  const product = async (account: string, name: string, unit: string, quotes: [string, number][], opts: { item?: boolean; spec?: string } = {}) => {
+    const p = await db.product.create({ data: { accountId: acc[account], name, unit: opts.item ? 'kg' : unit, spec: opts.spec, itemId: opts.item ? it[name] : null } });
+    for (const [i, [sup, price]] of quotes.entries()) {
+      const c = await db.$transaction((tx) => supplierByName(tx, sup));
+      ppl[sup] = c.id;
+      await db.productSupplier.create({ data: { productId: p.id, supplierId: c.id, price: Math.round(price * 100), preferred: i === 0 } });
+    }
+    prod[name] = p.id;
+  };
+  const food = (name: string, quotes: [string, number][]) => product('食材進貨', name, 'kg', quotes, { item: true });
+  await food('牛腱（澳洲穀飼）', [['鼎盛肉品', 480]]);
+  await food('美國無骨牛小排', [['鼎盛肉品', 1150], ['台灣好牛', 1180]]);
+  await food('豬五花原條', [['台糖安心豚', 220]]);
+  for (const [n, pr] of [['白蘿蔔', 40], ['青蔥', 120], ['生菜', 150], ['青花菜', 100]] as const) await food(n, [['興農蔬果', pr]]);
+  for (const [n, pr] of [['燒肉醬', 200], ['白米', 50], ['醬油', 120], ['雞蛋', 160], ['滷包', 500]] as const) await food(n, [['大成食品行', pr]]);
+  await product('食材測試樣品', '調酒測試基酒組', '組', [['家樂福', 3200]], { spec: '蘭姆酒、奶酒、琴酒、伏特加' });
+  await product('食材測試樣品', '和牛漢堡測試醬料', '組', [['好市多', 800]]);
+  await product('商品存貨－小真實麵包', '金冠菠蘿', '個', [['泉勝', 18]]);
+  await product('包材採購', '餐包 OPP 袋', '包', [['袋袋相傳', 120]]);
+  await product('包材採購', '外帶紙提袋', '個', [['太興企業社', 6]]);
+  await product('雜項購置', '免洗餐具組', '包', [['全聯', 89]]);
+  await product('雜項購置', '保鮮蓋', '個', [['全聯', 45]]);
+  await product('雜項購置＿清潔用品', '廚房紙巾', '箱', [['宗賀', 680], ['全聯', 720]]);
+  await product('雜項購置＿清潔用品', '烤網清潔劑', '桶', [['宗賀', 450]]);
+  await product('文具用品', '名片', '盒', [['新生活書局', 300]]);
+  await product('印刷品', '筷套', '批', [['吾印良品', 4800]], { spec: '6000 pcs' });
+  await product('印刷品', '菜單印製', '張', [['吾印良品', 25]], { spec: 'A5' });
+  await product('修繕費', '燈泡', '個', [['尚豪水電', 80]], { spec: 'LED 12W' });
+  await product('修繕費', '插座安裝', '處', [['尚豪水電', 1500]]);
+  await product('維修費', '排煙馬達維修', '台', [['宏益', 3500]]);
+  await product('維修費', '冷藏櫃燈條維修', '次', [['宏益', 2500]]);
+  await product('維修費', '蒸烤箱維修', '次', [['禾群', 4500]]);
+  await product('固定資產＿餐廳器材設備', '梯子', '座', [['振宇五金', 6800]], { spec: '12 呎' });
+  await product('固定資產＿餐廳器材設備', '無線音響設備', '組', [['燦坤', 12000]]);
+  await product('固定資產＿餐廚具', '前菜碗', '個', [['金源成', 120]]);
+  await product('固定資產＿餐廚具', '烤肉美耐皿盤', '個', [['金源成', 180]]);
+  await product('固定資產_設備貨架', '角鋼架', '座', [['竣泰', 3200]]);
+  await product('設備租賃', '洗碗機租賃', '月', [['鼎曜', 6000]]);
+  await product('系統租賃費', 'Google Workspace', '月', [['Google', 1200]]);
+  await product('系統租賃費', 'POS 系統月費', '月', [['財報雲', 2500]]);
+
   const kg = (x: number) => Math.round(x * 1000);
   const H = 3600000;
   // 一次完整的請採購：請購 → 主管核准 → 開 PO → 到貨點收 → 三簽
   type L = { item: string; qty: number; price: number; rec?: number };
-  const buy = async (d: Date, category: string, requester: string, supplier: string, lines: L[], docNo?: string) => {
+  const buy = async (d: Date, requester: string, supplier: string, lines: L[], docNo?: string) => {
     const t0 = new Date(d.getTime() - 26 * H);
-    const pr = await createPr({ categoryId: cats[category], requesterId: ppl[requester], neededBy: d, at: t0, basis: '例行盤點', lines: lines.map((l) => ({ itemId: it[l.item], name: l.item, qty: l.qty, unit: 'kg' })) });
+    const pr = await createPr({ requesterId: ppl[requester], dept: '淡水', neededBy: d, at: t0, basis: '例行盤點', lines: lines.map((l) => ({ productId: prod[l.item], qty: l.qty })) });
     await approvePr(pr.id, ppl['阿佑'], new Date(t0.getTime() + H));
     const prl = await db.prLine.findMany({ where: { prId: pr.id } });
-    const po = await createPo({ prId: pr.id, actorId: ppl['阿佑'], supplierId: ppl[supplier], expectedAt: d, at: new Date(t0.getTime() + 2 * H), prices: Object.fromEntries(prl.map((x) => [x.id, lines.find((l) => l.item === x.name)!.price * 100])) });
+    const [po] = await createPos({ prId: pr.id, actorId: ppl['阿佑'], expectedAt: d, at: new Date(t0.getTime() + 2 * H), lines: prl.map((x) => ({ prLineId: x.id, supplierId: ppl[supplier], unitPrice: lines.find((l) => l.item === x.name)!.price * 100 })) });
     const pol = await db.poLine.findMany({ where: { poId: po.id } });
     const { receipt } = await receivePo({ poId: po.id, actorId: ppl['Angelina'], docNo, at: d, lines: pol.map((x) => { const l = lines.find((y) => y.item === x.name)!; return { poLineId: x.id, docQty: l.qty, receivedQty: l.rec ?? l.qty }; }) });
     return { pr, po, receipt };
@@ -89,16 +131,16 @@ async function main() {
     await signReceipt(receiptId, ppl['阿佑'], 'manager', new Date(d.getTime() + 2 * H));
   };
   const meat = async (d: Date, shankPrice: number, ribPrice: number, shortRib = 0, sign = true) => {
-    const r = await buy(d, '肉類／海鮮', 'Angelina', '鼎盛肉品', [
+    const r = await buy(d, 'Angelina', '鼎盛肉品', [
       { item: '牛腱（澳洲穀飼）', qty: 10, price: shankPrice }, { item: '美國無骨牛小排', qty: 10, price: ribPrice, rec: 10 - shortRib },
     ], `DS${d.getMonth() + 1}${d.getDate()}`);
     if (sign) await signAll(r.receipt.id, d, 'Angelina'); else await signReceipt(r.receipt.id, ppl['Angelina'], 'requester', new Date(d.getTime() + H));
   };
-  const pork = async (d: Date) => signAll((await buy(d, '肉類／海鮮', 'Angelina', '台糖安心豚', [{ item: '豬五花原條', qty: 16, price: 220 }])).receipt.id, d, 'Angelina');
-  const veg = async (d: Date, onion = 120) => signAll((await buy(d, '蔬菜／麵包／調味品', '阿佑', '興農蔬果', [
+  const pork = async (d: Date) => signAll((await buy(d, 'Angelina', '台糖安心豚', [{ item: '豬五花原條', qty: 16, price: 220 }])).receipt.id, d, 'Angelina');
+  const veg = async (d: Date, onion = 120) => signAll((await buy(d, '阿佑', '興農蔬果', [
     { item: '白蘿蔔', qty: 4, price: 40 }, { item: '青蔥', qty: 1.5, price: onion }, { item: '生菜', qty: 3, price: 150 }, { item: '青花菜', qty: 3, price: 100 },
   ])).receipt.id, d, '阿佑');
-  const dry = async (d: Date) => signAll((await buy(d, '蔬菜／麵包／調味品', '阿佑', '大成食品行', [
+  const dry = async (d: Date) => signAll((await buy(d, '阿佑', '大成食品行', [
     { item: '燒肉醬', qty: 10, price: 200 }, { item: '白米', qty: 60, price: 50 }, { item: '醬油', qty: 5, price: 120 }, { item: '雞蛋', qty: 2, price: 160 }, { item: '滷包', qty: 1, price: 500 },
   ])).receipt.id, d, '阿佑');
 
@@ -147,17 +189,21 @@ async function main() {
 
   // ── 進行中的請採購（展示各種狀態）──
   const now = new Date();
-  const pork2 = await createPr({ categoryId: cats['肉類／海鮮'], requesterId: ppl['Angelina'], neededBy: day(1), basis: '週三盤點五花剩 4kg，週末訂位 45 桌', at: new Date(now.getTime() - 30 * H), lines: [{ itemId: it['豬五花原條'], name: '豬五花原條', qty: 18, unit: 'kg' }] });
-  await approvePr(pork2.id, ppl['阿佑'], new Date(now.getTime() - 29 * H));
+  const ago = (h: number) => new Date(now.getTime() - h * H);
+  const pork2 = await createPr({ requesterId: ppl['Angelina'], dept: '淡水', neededBy: day(1), basis: '週三盤點五花剩 4kg，週末訂位 45 桌', at: ago(30), lines: [{ productId: prod['豬五花原條'], qty: 18 }] });
+  await approvePr(pork2.id, ppl['阿佑'], ago(29));
   const p2l = await db.prLine.findMany({ where: { prId: pork2.id } });
-  await createPo({ prId: pork2.id, actorId: ppl['阿佑'], supplierId: ppl['台糖安心豚'], expectedAt: day(1, 9), note: '已電話確認明早 9 點到', at: new Date(now.getTime() - 27 * H), prices: { [p2l[0].id]: 22500 } });
-  await createPr({ categoryId: cats['蔬菜／麵包／調味品'], requesterId: ppl['阿佑'], neededBy: day(1), basis: '青蔥、生菜剩不到 1 天', at: new Date(now.getTime() - 3 * H), lines: [
-    { itemId: it['青蔥'], name: '青蔥', qty: 2, unit: 'kg' }, { itemId: it['生菜'], name: '生菜', qty: 4, unit: 'kg' },
-  ] });
-  const grill = await createPr({ categoryId: cats['修繕／設備'], requesterId: ppl['CY'], neededBy: day(5), basis: '3、7 號桌排煙罩異音', at: new Date(now.getTime() - 50 * H), lines: [{ name: '排煙馬達維修', qty: 2, unit: '台' }] });
-  await approvePr(grill.id, ppl['阿佑'], new Date(now.getTime() - 48 * H));
-  const misc = await createPr({ categoryId: cats['雜項購置'], requesterId: ppl['佩純'], neededBy: day(3), at: new Date(now.getTime() - 20 * H), lines: [{ name: '烤網清潔劑', qty: 6, unit: '桶' }] });
-  await rejectPr(misc.id, ppl['阿佑'], '請補上盤點依據，並註明要哪一種規格（倉庫還有 2 桶）', new Date(now.getTime() - 19 * H));
+  await createPos({ prId: pork2.id, actorId: ppl['阿佑'], expectedAt: day(1, 9), note: '已電話確認明早 9 點到', at: ago(27), lines: [{ prLineId: p2l[0].id, supplierId: ppl['台糖安心豚'], unitPrice: 22500 }] });
+  await createPr({ requesterId: ppl['阿佑'], dept: '淡水', neededBy: day(1), basis: '青蔥、生菜剩不到 1 天', at: ago(3), lines: [{ productId: prod['青蔥'], qty: 2 }, { productId: prod['生菜'], qty: 4 }, { productId: prod['廚房紙巾'], qty: 2 }] });
+  // CY：維修＋修繕，兩家供應商，開 PO 時會自動拆成兩張
+  const grill = await createPr({ requesterId: ppl['CY'], dept: '淡水', neededBy: day(5), basis: '3、7 號桌排煙罩異音；座位區兩顆燈泡不亮', at: ago(50), lines: [{ productId: prod['排煙馬達維修'], qty: 2 }, { productId: prod['燈泡'], qty: 6 }] });
+  await approvePr(grill.id, ppl['阿佑'], ago(48));
+  const misc = await createPr({ requesterId: ppl['佩純'], dept: '淡水', neededBy: day(3), at: ago(20), lines: [{ name: '烤網除油噴霧', accountId: acc['雜項購置＿清潔用品'], qty: 6, unit: '罐' }] });
+  await rejectPr(misc.id, ppl['阿佑'], '請補上盤點依據，並確認是不是清單上的「烤網清潔劑」就能用（倉庫還有 2 桶）', ago(19));
+  // 新增可請購商品申請
+  const okReq = await requestProduct({ requesterId: ppl['CY'], accountId: acc['固定資產_設備貨架'], name: '不鏽鋼工作台', spec: '150cm', unit: '座', supplierName: '竣泰', price: 980000, reason: '分切室需要第二張工作台' });
+  await reviewProductRequest(okReq.id, ppl['阿佑'], true, '', ago(40));
+  await requestProduct({ requesterId: ppl['佩純'], accountId: acc['雜項購置'], name: '環保竹筷', spec: '一包 100 雙', unit: '包', supplierName: '全聯', price: 15900, reason: '外帶改用竹筷，取代免洗木筷' });
 
   // ── 聯繫紀錄 ──
   const talk = (c: string, by: string, channel: string, summary: string, h: number, follow?: number) =>

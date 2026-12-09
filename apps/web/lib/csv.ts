@@ -14,7 +14,7 @@ const ALIASES: Record<string, string[]> = {
   channel: ['通路', 'channel'],
 };
 
-function splitLine(line: string, sep: string): string[] {
+export function splitLine(line: string, sep: string): string[] {
   const out: string[] = [];
   let cur = '';
   let q = false;
