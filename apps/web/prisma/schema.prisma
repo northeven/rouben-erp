@@ -1,0 +1,185 @@
+// 餐廳端 MVP 資料表。金額：整數「分」；重量：整數「公克」。
+// 全集團（飼養、電宰、分切工廠、B2B）的長期結構草案在 /db/schema.prisma。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ItemKind {
+  PRIMAL     // 部位肉（進貨的整條、整塊）
+  CUT        // 分切後的主產品
+  TRIM       // 邊角料、碎肉、筋膜
+  BYPRODUCT  // 骨、油、皮
+  INGREDIENT // 一般食材、配料、醬料
+}
+
+model Item {
+  id          String   @id @default(cuid())
+  name        String   @unique
+  kind        ItemKind
+  marketPerKg Int      @default(0) // 參考市價（分/kg），市價分攤法使用
+  shelfDays   Int?     // 預設保存天數
+  lots        Lot[]
+  createdAt   DateTime @default(now())
+}
+
+model Supplier {
+  id       String    @id @default(cuid())
+  name     String    @unique
+  phone    String?
+  receipts Receipt[]
+}
+
+model Receipt {
+  id         String        @id @default(cuid())
+  supplierId String
+  supplier   Supplier      @relation(fields: [supplierId], references: [id])
+  docNo      String?
+  at         DateTime      @default(now())
+  lines      ReceiptLine[]
+}
+
+model ReceiptLine {
+  id            String  @id @default(cuid())
+  receiptId     String
+  receipt       Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  itemId        String
+  docGrams      Int
+  receivedGrams Int
+  pricePerKg    Int // 分/kg（單據單價）
+  lot           Lot?
+}
+
+enum LotOrigin {
+  RECEIPT
+  BREAKDOWN
+}
+
+model Lot {
+  id             String       @id @default(cuid())
+  code           String       @unique
+  itemId         String
+  item           Item         @relation(fields: [itemId], references: [id])
+  origin         LotOrigin
+  grams          Int
+  remainingGrams Int
+  cost           Int // 真實成本（分）
+  remainingCost  Int // 尚未被消耗的成本（分）
+  expiresAt      DateTime?
+  receiptLineId  String?      @unique
+  receiptLine    ReceiptLine? @relation(fields: [receiptLineId], references: [id])
+  breakdownRunId String?
+  breakdownRun   BreakdownRun? @relation("RunOutputs", fields: [breakdownRunId], references: [id])
+  consumedBy     BreakdownRun[] @relation("RunInput")
+  moves          StockMove[]
+  createdAt      DateTime     @default(now())
+}
+
+model BreakdownTemplate {
+  id          String                    @id @default(cuid())
+  name        String                    @unique
+  inputItemId String
+  method      String                    @default("market")
+  outputs     BreakdownTemplateOutput[]
+}
+
+model BreakdownTemplateOutput {
+  id         String            @id @default(cuid())
+  templateId String
+  template   BreakdownTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  itemId     String
+  stdYield   Float // 標準良率 0~1
+  isMain     Boolean           @default(false)
+  sort       Int               @default(0)
+}
+
+model BreakdownRun {
+  id          String   @id @default(cuid())
+  templateId  String?
+  inputLotId  String
+  inputLot    Lot      @relation("RunInput", fields: [inputLotId], references: [id])
+  inputGrams  Int
+  inputCost   Int
+  method      String
+  operator    String?
+  at          DateTime @default(now())
+  outputs     Lot[]    @relation("RunOutputs")
+  yields      Json     // [{itemId, grams, stdYield, isMain}]
+}
+
+enum MoveKind {
+  RECEIVE
+  BREAKDOWN_CONSUME
+  BREAKDOWN_PRODUCE
+  SALE
+  WASTE
+  COUNT_ADJUST
+}
+
+model StockMove {
+  id    String   @id @default(cuid())
+  lotId String
+  lot   Lot      @relation(fields: [lotId], references: [id])
+  kind  MoveKind
+  grams Int // 正：入；負：出
+  cost  Int
+  refId String?
+  at    DateTime @default(now())
+}
+
+model Recipe {
+  id         String       @id @default(cuid())
+  name       String       @unique
+  yieldGrams Int          @default(1) // 子食譜一次產出公克；菜色為 1 份
+  isDish     Boolean      @default(true)
+  lines      RecipeLine[] @relation("RecipeLines")
+  usedIn     RecipeLine[] @relation("SubRecipe")
+  menuItems  MenuItem[]
+}
+
+model RecipeLine {
+  id          String  @id @default(cuid())
+  recipeId    String
+  recipe      Recipe  @relation("RecipeLines", fields: [recipeId], references: [id], onDelete: Cascade)
+  itemId      String?
+  subRecipeId String?
+  subRecipe   Recipe? @relation("SubRecipe", fields: [subRecipeId], references: [id])
+  grams       Int
+  lossRate    Float   @default(0)
+}
+
+model MenuItem {
+  id           String     @id @default(cuid())
+  name         String     @unique
+  posCode      String?    @unique
+  priceInclTax Int // 分
+  recipeId     String
+  recipe       Recipe     @relation(fields: [recipeId], references: [id])
+  active       Boolean    @default(true)
+  saleLines    SaleLine[]
+}
+
+model Sale {
+  id      String     @id @default(cuid())
+  posRef  String     @unique
+  channel String     @default("DINE_IN")
+  at      DateTime
+  lines   SaleLine[]
+}
+
+model SaleLine {
+  id         String   @id @default(cuid())
+  saleId     String
+  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  qty        Int
+  amount     Int // 分（含稅）
+  cost       Int // 依食譜扣料的實際成本（分）
+  shortGrams Int  @default(0) // 庫存不足、未能扣到的公克數
+}
