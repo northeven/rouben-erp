@@ -1,0 +1,9 @@
+{
+  "name": "@rouben/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "肉本核心成本引擎：多層拆解、聯產品成本分攤、食譜成本、反推叫貨",
+  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" },
+  "devDependencies": { "typescript": "5.6.3", "vitest": "2.1.8" }
+}

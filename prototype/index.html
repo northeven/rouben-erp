@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>肉本 ERP 原型</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+<style>
+/* VOICE work tool for a yakiniku kitchen: dense, exact, calm
+   IDEA a butcher's cutting ticket: one piece of meat in, many weighed pieces out, each with its own price tag
+   PICTURE the large yield bar of the batch being cut, segments sized by real weight, live as weights change
+   COLOUR white ground, beef red header band and main marks, marbling pink support, scallion green for profit
+   TYPE Noto Sans TC 900 display + Noto Sans TC
+   LAYOUT red band with brand and tabs; each view opens with its result large, controls beside on laptop, stacked on phone */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#141010);--ink:light-dark(#1c1515,#f3ecea);--mute:light-dark(#6b5c58,#b5a5a1);--beef:light-dark(#a3221b,#e0574c);--beef2:light-dark(#d4574e,#b8443b);--fat:light-dark(#f7e4df,#33201e);--fat2:light-dark(#eec3bb,#6b3a35);--leaf:light-dark(#1f7a4a,#5cc28a);--line:light-dark(#eadcd8,#3a2d2b);--card:light-dark(#fffafa,#1c1615);--loss:light-dark(#c9bdb9,#4a3f3d)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Noto Sans TC",system-ui,sans-serif;overflow-x:clip}
+.top{background:#a3221b;color:#fff;padding:18px max(5vw,16px) 0}
+.brand{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.brand b{font-weight:900;font-size:28px;letter-spacing:-.02em}
+.brand span{opacity:.85;font-size:14px}
+nav{display:flex;gap:4px;overflow-x:auto;margin-top:14px;scrollbar-width:none}
+nav a{flex:none;color:#fff;text-decoration:none;padding:12px 16px;border-radius:10px 10px 0 0;font-weight:500;opacity:.85;min-height:44px}
+nav a.on{background:var(--bg);color:var(--beef);opacity:1;font-weight:700}
+nav a:focus-visible{outline:2px solid #fff;outline-offset:-4px}
+main{max-width:1240px;margin:0 auto;padding:28px max(5vw,16px) 48px}
+h1{font-weight:900;font-size:clamp(28px,4vw,40px);line-height:1.1;letter-spacing:-.02em;margin:0 0 6px;text-wrap:balance}
+h2{font-size:20px;margin:28px 0 10px}
+.lede{color:var(--mute);margin:0 0 20px;max-width:70ch}
+.note{font-size:13px;color:var(--mute)}
+.grid2{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px;align-items:start}
+@media(max-width:860px){.grid2{grid-template-columns:minmax(0,1fr)}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:12px;margin:16px 0}
+.fig1{border-top:3px solid var(--beef);padding-top:8px}
+.fig1 .k{font-size:13px;color:var(--mute)}
+.fig1 .v{font-size:clamp(24px,3.2vw,34px);font-weight:900;white-space:nowrap;font-variant-numeric:tabular-nums}
+.fig1 .s{font-size:13px;color:var(--mute)}
+.good{color:var(--leaf)}.bad{color:var(--beef)}
+.bar{display:flex;height:64px;border-radius:10px;overflow:hidden;background:var(--loss)}
+.bar div{transition:flex-basis .4s ease}
+.legend{display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:10px;font-size:14px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{padding:9px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:middle}
+th{font-size:13px;color:var(--mute);font-weight:500}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+label{font-size:14px;color:var(--mute);display:block;margin-bottom:4px}
+input,select{font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--fat2);border-radius:8px;padding:8px 10px;min-height:44px;width:100%}
+input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid var(--beef);outline-offset:2px}
+td input{width:6.5em;text-align:right;font-variant-numeric:tabular-nums}
+.row{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:12px;margin-bottom:14px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button,.btn{font:inherit;font-size:15px;min-height:44px;padding:8px 14px;border-radius:10px;border:1px solid var(--fat2);background:var(--bg);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true],.btn.pri{background:var(--beef);border-color:var(--beef);color:#fff}
+.seg button:hover,.btn:hover{border-color:var(--beef)}
+.tag{display:inline-block;font-size:13px;padding:2px 8px;border-radius:99px;background:var(--fat);white-space:nowrap}
+.ticket{background:var(--fat);border-radius:14px;padding:20px}
+.ticket .big{font-size:clamp(40px,7vw,64px);font-weight:900;line-height:1;color:var(--leaf);font-variant-numeric:tabular-nums}
+.ticket dl{display:grid;grid-template-columns:1fr auto;gap:6px 16px;margin:16px 0 0}
+.ticket dt{color:var(--mute)}.ticket dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.mbar{height:10px;border-radius:5px;background:var(--line);overflow:hidden}.mbar div{height:100%;background:var(--beef)}
+.alerts{display:grid;gap:12px}
+.alert{border-left:4px solid var(--beef);background:var(--card);border-radius:0 12px 12px 0;padding:14px 16px;border-top:1px solid var(--line);border-right:1px solid var(--line);border-bottom:1px solid var(--line)}
+.alert.ok{border-left-color:var(--leaf)}
+.alert b{display:block;margin-bottom:2px}
+.chain{display:grid;grid-template-columns:repeat(auto-fit,minmax(10em,1fr));gap:10px}
+.chain div{background:var(--fat);border-radius:12px;padding:12px}
+.chain .v{font-size:24px;font-weight:900;font-variant-numeric:tabular-nums;white-space:nowrap}
+.fig{position:relative;min-height:340px}.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+svg text{paint-order:stroke;stroke:var(--card);stroke-width:4px;font-size:13px;fill:var(--ink)}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mute)}}
+@media(prefers-reduced-motion:reduce){.bar div{transition:none}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="brand"><b>肉本</b><span>拆解式餐飲 ERP＋CRM 原型（示範資料）</span></div>
+  <nav id="nav"></nav>
+</header>
+<main id="app"></main>
+<script>
+{
+const $=s=>document.querySelector(s);
+const f0=n=>Math.round(n).toLocaleString('zh-TW');
+const f1=n=>(Math.round(n*10)/10).toLocaleString('zh-TW',{minimumFractionDigits:1,maximumFractionDigits:1});
+const f2=n=>n.toLocaleString('zh-TW',{minimumFractionDigits:2,maximumFractionDigits:2});
+const pct=n=>f1(n*100)+'%';
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const TABS=[['receive','驗收入庫'],['breakdown','分切拆解'],['trim','邊角料轉用'],['recipes','食譜成本'],['menu','菜單毛利'],['ai','AI 助理']];
+
+// 非肉品基本價（每 kg）
+const BASE={'白蘿蔔':40,'青蔥':120,'滷汁':60,'生菜':150,'燒肉醬':200,'白飯':50,'醬油':120,'雞蛋':160,'青花菜':100};
+
+const batches=[
+ {id:'B1207-01',src:'牛腱（澳洲穀飼）',sup:'鼎盛肉品',w:10,price:480,lastPrice:465,date:'12/07',outs:[
+  {n:'牛腱心',w:6.39,mv:900,std:.65,main:1},{n:'修整邊角料',w:1.8,mv:300,std:.17},{n:'筋膜',w:.6,mv:150,std:.06}]},
+ {id:'B1206-02',src:'豬五花原條',sup:'台糖安心豚',w:8,price:220,lastPrice:220,date:'12/06',outs:[
+  {n:'燒肉五花片',w:5.6,mv:420,std:.70,main:1},{n:'五花邊肉',w:1.2,mv:180,std:.15},{n:'豬皮',w:.5,mv:60,std:.06}]},
+ {id:'B1206-03',src:'美國無骨牛小排',sup:'鼎盛肉品',w:5,price:1150,lastPrice:1065,date:'12/06',outs:[
+  {n:'牛小排燒肉片',w:3.78,mv:1800,std:.78,main:1},{n:'牛小排邊肉',w:.62,mv:500,std:.12},{n:'牛油',w:.3,mv:30,std:.06}]}
+];
+const COLORS=['var(--beef)','var(--beef2)','var(--fat2)'];
+
+const recipes=[
+ {n:'炙燒牛腱心',price:380,sold:64,lines:[['牛腱心',.15,.05],['燒肉醬',.02,0],['青蔥',.01,.1]]},
+ {n:'紅燒牛肉湯',price:160,sold:120,lines:[['修整邊角料',.08,.05],['筋膜',.03,0],['白蘿蔔',.1,.1],['滷汁',.3,0],['青蔥',.01,.1]]},
+ {n:'燒肉五花拼盤',price:280,sold:210,lines:[['燒肉五花片',.18,.03],['生菜',.03,.15],['燒肉醬',.02,0]]},
+ {n:'五花肉燥飯',price:60,sold:150,lines:[['五花邊肉',.05,.05],['白飯',.2,0],['醬油',.015,0]]},
+ {n:'牛小排燒肉',price:620,sold:180,lines:[['牛小排燒肉片',.15,.03],['燒肉醬',.02,0],['青花菜',.04,.1]]},
+ {n:'牛小排炒飯',price:180,sold:45,lines:[['牛小排邊肉',.06,.05],['白飯',.22,0],['雞蛋',.05,0],['青蔥',.01,.1]]}
+];
+
+const receipts=[
+ ['鼎盛肉品','美國無骨牛小排',5.00,4.96,1150,1065],
+ ['鼎盛肉品','牛腱（澳洲穀飼）',10.00,10.00,480,465],
+ ['台糖安心豚','豬五花原條',8.00,7.92,220,220],
+ ['興農蔬果','青蔥',2.00,2.00,120,95],
+ ['興農蔬果','白蘿蔔',5.00,5.10,40,42]
+];
+let scanned=false;
+let method='mv';
+let cur=0;
+let dish=0;
+
+function alloc(b,m){
+  const outs=b.outs.map(o=>({...o}));
+  const used=outs.reduce((s,o)=>s+o.w,0);
+  const loss=Math.max(0,b.w-used);
+  const total=b.w*b.price;
+  if(m==='weight'){outs.forEach(o=>o.cost=total*o.w/used)}
+  else if(m==='byp'){
+    const byp=outs.filter(o=>!o.main);byp.forEach(o=>o.cost=o.w*o.mv);
+    const rest=total-byp.reduce((s,o)=>s+o.cost,0);
+    const mains=outs.filter(o=>o.main);const mvs=mains.reduce((s,o)=>s+o.w*o.mv,0);
+    mains.forEach(o=>o.cost=rest*o.w*o.mv/mvs);
+  } else {const mvs=outs.reduce((s,o)=>s+o.w*o.mv,0);outs.forEach(o=>o.cost=total*o.w*o.mv/mvs)}
+  outs.forEach(o=>{o.ck=o.w>0?o.cost/o.w:0;o.y=o.w/b.w});
+  return {outs,loss,total,used};
+}
+function costMap(){
+  const m={...BASE};
+  batches.forEach(b=>alloc(b,method).outs.forEach(o=>{m[o.n]=o.ck}));
+  return m;
+}
+function dishCost(r,cm){
+  const lines=r.lines.map(([n,q,l])=>{const c=(cm[n]||0)*q/(1-l);return{n,q,l,c,ck:cm[n]||0}});
+  const cost=lines.reduce((s,x)=>s+x.c,0);const net=r.price/1.05;
+  return {lines,cost,net,gp:net-cost,gm:(net-cost)/net,fc:cost/net};
+}
+const srcOf=n=>{const b=batches.find(b=>b.outs.some(o=>o.n===n));return b?b.id:'市價'};
+
+function receive(){
+  const rows=(scanned?receipts:receipts.slice(1)).map(r=>{
+    const d=r[3]-r[2],ch=(r[4]-r[5])/r[5];
+    return `<tr><td data-l="供應商">${esc(r[0])}</td><td data-l="品項">${esc(r[1])}</td><td class="n" data-l="單據 kg">${f2(r[2])}</td><td class="n" data-l="實收 kg">${f2(r[3])}</td><td class="n ${d<0?'bad':''}" data-l="差異">${d===0?'—':(d>0?'+':'')+f2(d)}</td><td class="n" data-l="單價/kg">${f0(r[4])}</td><td class="n ${ch>.05?'bad':''}" data-l="較上次">${ch===0?'持平':(ch>0?'+':'')+pct(ch)}</td></tr>`}).join('');
+  return `<h1>今天收了 ${scanned?5:4} 筆貨，牛小排進價漲了 8%</h1>
+  <p class="lede">驗收時秤實收重量，系統比對單據與上次進價。按「拍照辨識」示範 AI 讀取手寫進貨單。</p>
+  <div class="grid2"><div class="panel scroll"><table class="stack"><thead><tr><th>供應商</th><th>品項</th><th class="n">單據 kg</th><th class="n">實收 kg</th><th class="n">差異</th><th class="n">單價/kg</th><th class="n">較上次</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="panel"><h2 style="margin-top:0">拍照辨識進貨單</h2><p class="note">正式版可用手機拍照或上傳圖片，AI 自動帶出供應商、品項、重量、單價，人工確認後入庫並產生批號。</p>
+  <button class="btn pri" id="scan">${scanned?'已辨識：鼎盛肉品 12/06 單據':'拍照辨識（示範）'}</button>
+  ${scanned?'<p class="note" style="margin-top:12px">辨識結果：美國無骨牛小排 5.00 kg × 1,150 元，實收 4.96 kg，短少 0.04 kg 已標記，可向供應商反映。</p>':''}</div></div>`;
+}
+
+function breakdown(){
+  const b=batches[cur];
+  return `<h1>分切拆解單</h1>
+  <p class="lede">一塊肉進、多種部位出。輸入師傅秤出的實際重量，成本即時分攤到每個部位，後面的食譜與菜單毛利跟著變。</p>
+  <div class="row"><div><label for="bsel">批次</label><select id="bsel">${batches.map((x,i)=>`<option value="${i}" ${i===cur?'selected':''}>${x.id}　${esc(x.src)}</option>`).join('')}</select></div>
+  <div><label for="bw">投入重量 kg</label><input id="bw" type="number" step="0.01" value="${b.w}"></div>
+  <div><label for="bp">進價 元/kg</label><input id="bp" type="number" step="1" value="${b.price}"></div></div>
+  <div class="seg" role="group" aria-label="分攤方法">${[['mv','依相對市價'],['weight','依重量平均'],['byp','副產品固定價']].map(([k,t])=>`<button data-m="${k}" aria-pressed="${method===k}">${t}</button>`).join('')}</div>
+  <div id="bres"></div>`;
+}
+function breakdownRes(full){
+  const b=batches[cur];const a=alloc(b,method);const main=a.outs.find(o=>o.main);
+  const segs=a.outs.map((o,i)=>`<div style="flex-basis:${o.y*100}%;background:${COLORS[i]}" title="${esc(o.n)}"></div>`).join('')+`<div style="flex-basis:${a.loss/b.w*100}%;background:var(--loss)"></div>`;
+  const leg=a.outs.map((o,i)=>`<span><i style="background:${COLORS[i]}"></i>${esc(o.n)} ${pct(o.y)}</span>`).join('')+`<span><i style="background:var(--loss)"></i>損耗 ${pct(a.loss/b.w)}</span>`;
+  const sum=`<div class="figs">
+   <div class="fig1"><div class="k">${esc(main.n)} 真實成本</div><div class="v">${f0(main.ck)} 元/kg</div><div class="s">進價 ${f0(b.price)}，高出 ${pct(main.ck/b.price-1)}</div></div>
+   <div class="fig1"><div class="k">主產品良率</div><div class="v ${main.y<main.std-.01?'bad':''}">${pct(main.y)}</div><div class="s">標準 ${pct(main.std)}</div></div>
+   <div class="fig1"><div class="k">批次總成本</div><div class="v">${f0(a.total)} 元</div><div class="s">${esc(b.sup)}・${b.date} 進貨</div></div>
+   <div class="fig1"><div class="k">損耗</div><div class="v">${f2(a.loss)} kg</div><div class="s">${pct(a.loss/b.w)}（水分、脂肪、修掉的）</div></div></div>
+   <div class="bar" aria-label="產出比例">${segs}</div><div class="legend">${leg}</div>`;
+  const mnote=method==='mv'?'依相對市價：好部位分到較多成本，邊角料分到較少，最接近真實價值。':method==='weight'?'依重量平均：每公斤都一樣價，會低估好部位、高估邊角料，做湯看起來不划算。':'副產品固定價：邊角料按固定市價計，其餘成本全部歸主產品。';
+  if(full){
+   const rows=a.outs.map((o,i)=>`<tr><td data-l="產出">${esc(o.n)}${o.main?' <span class="tag">主產品</span>':''}</td><td class="n" data-l="重量 kg"><input data-o="${i}" type="number" step="0.01" min="0" value="${o.w}" aria-label="${esc(o.n)} 重量"></td><td class="n" id="y${i}" data-l="良率"></td><td class="n" data-l="標準">${pct(o.std)}</td><td class="n" id="c${i}" data-l="分攤成本"></td><td class="n" data-l="元/kg"><b id="k${i}"></b></td></tr>`).join('');
+   $('#bres').innerHTML=`<div id="bsum"></div><h2>產出與成本分攤</h2><div class="panel scroll"><table class="stack"><thead><tr><th>產出</th><th class="n">重量 kg</th><th class="n">良率</th><th class="n">標準</th><th class="n">分攤成本</th><th class="n">元/kg</th></tr></thead><tbody>${rows}
+   <tr><td data-l="產出">損耗</td><td class="n" id="lw" data-l="重量 kg"></td><td class="n" id="ly" data-l="良率"></td><td></td><td class="n" data-l="分攤成本">0</td><td></td></tr></tbody></table></div><p class="note" id="mnote"></p>`;
+   $('#bres').querySelectorAll('input[data-o]').forEach(el=>el.addEventListener('input',()=>{const v=parseFloat(el.value);if(v>=0){b.outs[+el.dataset.o].w=v;breakdownRes(false)}}));
+  }
+  $('#bsum').innerHTML=sum;
+  a.outs.forEach((o,i)=>{const y=$('#y'+i);y.textContent=pct(o.y);y.className='n'+(o.y<o.std-.01?' bad':'');$('#c'+i).textContent=f0(o.cost);$('#k'+i).textContent=f0(o.ck)});
+  $('#lw').textContent=f2(a.loss);$('#ly').textContent=pct(a.loss/b.w);$('#mnote').textContent=mnote;
+}
+
+function trim(){
+  const cm=costMap();
+  const t=[['修整邊角料',1.8,'12/10',['紅燒牛肉湯']],['筋膜',.6,'12/10',['紅燒牛肉湯']],['五花邊肉',1.2,'12/09',['五花肉燥飯']],['牛小排邊肉',.62,'12/08',['牛小排炒飯']],['豬皮',.5,'12/09',['（員工餐：滷豬皮）']],['牛油',.3,'12/20',['（煎台用油）']]];
+  const rows=t.map(([n,kg,exp,use])=>{const r=recipes.find(r=>use.includes(r.n));const per=r?r.lines.find(l=>l[0]===n)[1]:0;const portions=per?Math.floor(kg/per):null;
+   return `<tr><td data-l="邊角料">${esc(n)}</td><td class="n" data-l="庫存 kg">${f2(kg)}</td><td class="n" data-l="成本/kg">${f0(cm[n])}</td><td class="n" data-l="價值">${f0(kg*cm[n])}</td><td data-l="轉用到">${use.map(esc).join('、')}</td><td class="n" data-l="可做份數">${portions??'—'}</td><td class="n ${exp<='12/08'?'bad':''}" data-l="到期">${exp}</td></tr>`}).join('');
+  const val=t.reduce((s,x)=>s+x[1]*cm[x[0]],0);
+  return `<h1>邊角料帶著成本入庫，價值 ${f0(val)} 元</h1>
+  <p class="lede">分切產生的邊角料不是零成本，也不是垃圾。它們依拆解單分到的成本進庫，被湯品、炒飯、員工餐的食譜引用。</p>
+  <div class="figs"><div class="fig1"><div class="k">本週邊角料產出</div><div class="v">5.0 kg</div></div><div class="fig1"><div class="k">本週轉用率</div><div class="v good">86%</div><div class="s">上週 71%</div></div><div class="fig1"><div class="k">報廢</div><div class="v">0.7 kg</div><div class="s">約 ${f0(.7*cm['五花邊肉'])} 元</div></div></div>
+  <div class="panel scroll"><table class="stack"><thead><tr><th>邊角料</th><th class="n">庫存 kg</th><th class="n">成本/kg</th><th class="n">價值</th><th>轉用到</th><th class="n">可做份數</th><th class="n">到期</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <p class="note">牛小排邊肉 12/08 到期，可做 ${Math.floor(.62/.06)} 份牛小排炒飯，建議今晚列為推薦菜。</p>`;
+}
+
+function recipesV(){
+  const cm=costMap();const r=recipes[dish];const d=dishCost(r,cm);const mx=Math.max(...d.lines.map(l=>l.c));
+  const rows=d.lines.map(l=>`<tr><td data-l="用料">${esc(l.n)} <span class="note">${srcOf(l.n)}</span></td><td class="n" data-l="用量">${f0(l.q*1000)} g</td><td class="n" data-l="損耗">${pct(l.l)}</td><td class="n" data-l="元/kg">${f0(l.ck)}</td><td class="n" data-l="成本">${f1(l.c)}</td><td style="width:22%" data-l="占比"><div class="mbar"><div style="width:${l.c/mx*100}%"></div></div></td></tr>`).join('');
+  return `<h1>${esc(r.n)}：每份成本 ${f1(d.cost)} 元</h1>
+  <p class="lede">食譜引用的是「最近一次拆解後」的部位成本。到分切拆解改重量或進價，這裡會跟著變。</p>
+  <div class="seg" style="margin-bottom:18px">${recipes.map((x,i)=>`<button data-d="${i}" aria-pressed="${i===dish}">${esc(x.n)}</button>`).join('')}</div>
+  <div class="grid2"><div class="panel scroll"><table class="stack"><thead><tr><th>用料（來源批次）</th><th class="n">用量</th><th class="n">損耗</th><th class="n">元/kg</th><th class="n">成本</th><th>占比</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="ticket"><div class="note">毛利率（未稅）</div><div class="big">${pct(d.gm)}</div><dl><dt>售價（含稅）</dt><dd>${f0(r.price)} 元</dd><dt>未稅售價</dt><dd>${f1(d.net)} 元</dd><dt>食材成本</dt><dd>${f1(d.cost)} 元</dd><dt>毛利</dt><dd><b>${f1(d.gp)} 元</b></dd><dt>食材成本率</dt><dd class="${d.fc>.35?'bad':''}">${pct(d.fc)}</dd></dl></div></div>`;
+}
+
+function menu(){
+  const cm=costMap();const ds=recipes.map(r=>({r,...dishCost(r,cm)}));
+  const tot=ds.reduce((s,x)=>s+x.r.sold,0);const avgGp=ds.reduce((s,x)=>s+x.gp*x.r.sold,0)/tot;const popT=.7/ds.length;
+  ds.forEach(x=>{const hp=x.r.sold/tot>=popT,hg=x.gp>=avgGp;x.q=hp&&hg?'明星':hp?'金牛':hg?'問題':'瘦狗'});
+  const rev=ds.reduce((s,x)=>s+x.net*x.r.sold,0),gp=ds.reduce((s,x)=>s+x.gp*x.r.sold,0);
+  const rows=ds.map(x=>`<tr><td data-l="菜色">${esc(x.r.n)}</td><td class="n" data-l="售價">${f0(x.r.price)}</td><td class="n" data-l="成本">${f1(x.cost)}</td><td class="n" data-l="毛利">${f1(x.gp)}</td><td class="n ${x.fc>.35?'bad':''}" data-l="成本率">${pct(x.fc)}</td><td class="n" data-l="週銷量">${x.r.sold}</td><td data-l="分類"><span class="tag">${x.q}</span></td></tr>`).join('');
+  window._ds=ds;window._avg=avgGp;
+  return `<h1>本週毛利 ${f0(gp)} 元，毛利率 ${pct(gp/rev)}</h1>
+  <p class="lede">每道菜的成本都從拆解單一路算上來。右圖橫軸是週銷量、縱軸是每份毛利，用來決定哪道菜該推、該調價或該下架。</p>
+  <div class="grid2"><div class="panel scroll"><table class="stack"><thead><tr><th>菜色</th><th class="n">售價</th><th class="n">成本</th><th class="n">毛利</th><th class="n">成本率</th><th class="n">週銷量</th><th>分類</th></tr></thead><tbody>${rows}</tbody></table></div>
+  <div class="panel"><div class="fig"><svg id="sc"></svg></div><p class="note">明星：好賣又好賺／金牛：好賣但毛利低，考慮調價／問題：好賺但不好賣，加強推薦／瘦狗：考慮下架。</p></div></div>`;
+}
+function scatter(){
+  const s=$('#sc');if(!s)return;const ds=window._ds;
+  const draw=()=>{const W=s.clientWidth,H=s.clientHeight,L=44,R=16,T=16,B=36;
+   const mxS=Math.max(...ds.map(x=>x.r.sold))*1.15,mxG=Math.max(...ds.map(x=>x.gp))*1.15;
+   const X=v=>L+v/mxS*(W-L-R),Y=v=>H-B-v/mxG*(H-T-B);
+   const avgS=ds.reduce((s,x)=>s+x.r.sold,0)/ds.length*.7;
+   let o=`<line x1="${X(avgS)}" x2="${X(avgS)}" y1="${T}" y2="${H-B}" stroke="var(--line)" stroke-dasharray="4 4"/><line x1="${L}" x2="${W-R}" y1="${Y(window._avg)}" y2="${Y(window._avg)}" stroke="var(--line)" stroke-dasharray="4 4"/>`;
+   o+=`<line x1="${L}" x2="${W-R}" y1="${H-B}" y2="${H-B}" stroke="var(--mute)"/><text x="${W-R}" y="${H-10}" text-anchor="end">週銷量 →</text><text x="${L}" y="${T+4}" >每份毛利 ↑</text>`;
+   ds.forEach(x=>{const cx=X(x.r.sold),cy=Y(x.gp);const right=cx<W*.62;o+=`<circle cx="${cx}" cy="${cy}" r="7" fill="${x.q==='明星'?'var(--leaf)':'var(--beef)'}"/><text x="${right?cx+11:cx-11}" y="${cy+4}" text-anchor="${right?'start':'end'}">${esc(W<360?x.r.n.slice(0,4):x.r.n)}</text>`});
+   s.innerHTML=o};
+  const ro=new ResizeObserver(draw);ro.observe(s);
+}
+
+function ai(){
+  const cm=costMap();const al=[];
+  batches.forEach(b=>{const a=alloc(b,method);a.outs.forEach(o=>{if(o.y<o.std-.01)al.push(['良率偏低',`${b.id} ${o.n} 良率 ${pct(o.y)}，低於標準 ${pct(o.std)}。以這批計算少了 ${f2((o.std-o.y)*b.w)} kg，約 ${f0((o.std-o.y)*b.w*o.mv)} 元售價價值。建議查看分切手法或供應商規格。`])});
+   const ch=b.price/b.lastPrice-1;if(ch>.05)al.push(['進價上漲',`${b.src} 進價 ${f0(b.price)} 元/kg，比上次 ${f0(b.lastPrice)} 上漲 ${pct(ch)}。`])});
+  recipes.forEach(r=>{const d=dishCost(r,cm);if(d.fc>.35)al.push(['毛利偏低',`${r.n} 食材成本率 ${pct(d.fc)}，高於 35% 目標。售價調到 ${f0(Math.ceil(d.cost/.32*1.05/10)*10)} 元可回到 32%。`])});
+  al.push(['邊角料將到期','牛小排邊肉 0.62 kg 於 12/08 到期，可做 10 份牛小排炒飯，建議今晚推薦。']);
+  // 預測與叫貨
+  const hist=[38,41,44,40],resv=18;const base=hist.reduce((s,x)=>s+x,0)/hist.length;const fc=Math.round(base*1.04+resv*.05);
+  const b=batches[2],o=b.outs[0],need=fc*.15/(1-.03),raw=need/o.std,stock=3.2,order=Math.max(0,Math.ceil((raw-stock)/5)*5);
+  return `<h1>AI 助理：${al.length} 件事需要你看</h1>
+  <p class="lede">系統每天比對進價、良率、食材成本率與庫存效期，主動提醒；並把預估銷量倒推回需要拆多少原料肉、該叫多少貨。</p>
+  <div class="grid2"><div class="alerts">${al.map(([t,x])=>`<div class="alert"><b>${t}</b>${esc(x)}</div>`).join('')}</div>
+  <div class="panel"><h2 style="margin-top:0">週六叫貨建議：美國無骨牛小排</h2>
+  <div class="chain"><div><div class="note">預估牛小排燒肉</div><div class="v">${fc} 份</div><div class="note">近 4 週六平均 ${f1(base)}，已訂位 ${resv} 桌</div></div>
+  <div><div class="note">需要燒肉片</div><div class="v">${f1(need)} kg</div><div class="note">每份 150 g，含 3% 損耗</div></div>
+  <div><div class="note">需要原料肉</div><div class="v">${f1(raw)} kg</div><div class="note">依標準良率 ${pct(o.std)} 倒推</div></div>
+  <div><div class="note">建議叫貨</div><div class="v" style="color:var(--leaf)">${order} kg</div><div class="note">庫存 ${f1(stock)} kg，每箱 5 kg</div></div></div>
+  <h2>問問看</h2><div class="alert ok"><b>「上週哪道菜毛利率最低？」</b>依目前資料是 ${esc([...recipes].map(r=>[r.n,dishCost(r,cm).gm]).sort((a,b)=>a[1]-b[1])[0][0])}。正式版可直接用中文問，答案附來源數字。</div></div></div>`;
+}
+
+function render(){
+  const h=(location.hash||'#breakdown').slice(1);const view=TABS.some(t=>t[0]===h)?h:'breakdown';
+  $('#nav').innerHTML=TABS.map(([k,t])=>`<a href="#${k}" class="${k===view?'on':''}">${t}</a>`).join('');
+  const app=$('#app');
+  app.innerHTML={receive,breakdown,trim,recipes:recipesV,menu,ai}[view]()+'<p class="note" style="margin-top:32px">所有數字皆為示範資料，用來驗證拆解、成本分攤與毛利的計算邏輯。</p>';
+  if(view==='breakdown'){breakdownRes(true);
+    $('#bsel').addEventListener('change',e=>{cur=+e.target.value;render()});
+    $('#bw').addEventListener('input',e=>{const v=parseFloat(e.target.value);if(v>0){batches[cur].w=v;breakdownRes(false)}});
+    $('#bp').addEventListener('input',e=>{const v=parseFloat(e.target.value);if(v>0){batches[cur].price=v;breakdownRes(false)}});
+    app.querySelectorAll('[data-m]').forEach(el=>el.addEventListener('click',()=>{method=el.dataset.m;app.querySelectorAll('[data-m]').forEach(x=>x.setAttribute('aria-pressed',x===el));breakdownRes(false)}));
+  }
+  if(view==='recipes')app.querySelectorAll('[data-d]').forEach(el=>el.addEventListener('click',()=>{dish=+el.dataset.d;render()}));
+  if(view==='receive')$('#scan').addEventListener('click',()=>{scanned=true;render()});
+  if(view==='menu')scatter();
+}
+window.addEventListener('hashchange',render);
+render();
+}
+</script>
+</body>
+</html>

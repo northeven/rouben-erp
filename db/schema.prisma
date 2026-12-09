@@ -1,0 +1,350 @@
+// 肉本 資料庫結構草案（PostgreSQL / Prisma）
+// 金額：整數「分」；重量：整數「公克」。所有成本都落在 Lot（批號）上。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ── 組織：集團內的法人與據點 ─────────────────────────────
+model Company {
+  id    String @id @default(cuid())
+  name  String // 例：畜牧關係企業、餐飲公司
+  taxId String? // 統一編號
+  sites Site[]
+}
+
+enum SiteKind {
+  FARM            // 育種、飼養場
+  SLAUGHTERHOUSE  // 電宰場
+  CUTTING_PLANT   // 分切工廠
+  CENTRAL_KITCHEN // 中央廚房（炸物、湯品）
+  RESTAURANT      // 餐廳
+  RETAIL          // 零售據點
+  WAREHOUSE
+}
+
+model Site {
+  id        String   @id @default(cuid())
+  companyId String
+  company   Company  @relation(fields: [companyId], references: [id])
+  name      String
+  kind      SiteKind
+  lots      Lot[]
+}
+
+// ── 品項 ─────────────────────────────────────────────
+enum ItemKind {
+  LIVE_ANIMAL  // 活體
+  CARCASS      // 屠體、二分體、四分體
+  PRIMAL       // 部位肉（整條牛腱、整塊肋眼）
+  CUT          // 分切成品（燒肉片、牛腱心）
+  TRIM         // 邊角料、碎肉、筋膜
+  BYPRODUCT    // 骨、皮、油、內臟
+  SEMI         // 半成品（湯底、醃漬肉）
+  INGREDIENT   // 一般食材、配料
+  PACKAGING
+}
+
+model Item {
+  id             String   @id @default(cuid())
+  code           String   @unique
+  name           String
+  kind           ItemKind
+  species        String? // 牛 / 豬 / 雞
+  marketPerKg    Int? // 參考市價（分/kg），市價分攤法使用
+  catchWeight    Boolean  @default(true) // 以實際秤重計價
+  unitGrams      Int? // 以「件、盒」計時的標準重量
+  lots           Lot[]
+}
+
+// ── 畜牧端：育種 → 飼養 → 電宰 ──────────────────────────
+model AnimalBatch {
+  id          String    @id @default(cuid())
+  code        String    @unique // 飼養批號 / 耳標群組
+  siteId      String
+  species     String
+  breed       String?
+  headCount   Int
+  startedAt   DateTime
+  feedCost    Int       @default(0) // 累計飼料成本（分）
+  vetCost     Int       @default(0)
+  laborCost   Int       @default(0)
+  slaughters  SlaughterRun[]
+}
+
+model SlaughterRun {
+  id            String      @id @default(cuid())
+  animalBatchId String
+  animalBatch   AnimalBatch @relation(fields: [animalBatchId], references: [id])
+  heads         Int
+  liveGrams     Int
+  carcassGrams  Int // 屠體重，屠宰率 = carcass / live
+  slaughterCost Int
+  at            DateTime
+  // 產出的屠體批號透過 Lot.slaughterRunId 關聯
+  lots          Lot[]
+}
+
+// ── 批號：所有成本的落點 ─────────────────────────────────
+enum LotOrigin {
+  RECEIPT    // 外部進貨
+  SLAUGHTER  // 自家電宰
+  BREAKDOWN  // 拆解產出
+  PRODUCTION // 中央廚房生產
+  TRANSFER   // 內部轉撥入庫
+}
+
+model Lot {
+  id             String    @id @default(cuid())
+  code           String    @unique
+  itemId         String
+  item           Item      @relation(fields: [itemId], references: [id])
+  siteId         String
+  site           Site      @relation(fields: [siteId], references: [id])
+  origin         LotOrigin
+  grams          Int
+  remainingGrams Int
+  cost           Int // 真實成本（分）
+  transferCost   Int? // 內部轉撥成本（分），據點帳務用
+  expiresAt      DateTime?
+  slaughterRunId String?
+  slaughterRun   SlaughterRun? @relation(fields: [slaughterRunId], references: [id])
+  breakdownOutId String?   @unique
+  createdAt      DateTime  @default(now())
+  moves          StockMove[]
+}
+
+// ── 拆解（反向 BOM）─────────────────────────────────────
+model BreakdownTemplate {
+  id          String  @id @default(cuid())
+  name        String // 例：牛腱 → 牛腱心 / 邊角料 / 筋膜
+  inputItemId String
+  method      String  @default("market") // market | weight | byproduct-fixed | byproduct-zero
+  outputs     BreakdownTemplateOutput[]
+}
+
+model BreakdownTemplateOutput {
+  id          String            @id @default(cuid())
+  templateId  String
+  template    BreakdownTemplate @relation(fields: [templateId], references: [id])
+  itemId      String
+  stdYield    Float // 標準良率 0~1
+  isMain      Boolean @default(false)
+}
+
+model BreakdownRun {
+  id             String   @id @default(cuid())
+  templateId     String?
+  siteId         String
+  operator       String? // 分切師傅
+  method         String
+  processingCost Int      @default(0)
+  at             DateTime @default(now())
+  inputs         BreakdownInput[]
+  outputs        BreakdownOutput[]
+}
+
+model BreakdownInput {
+  id     String       @id @default(cuid())
+  runId  String
+  run    BreakdownRun @relation(fields: [runId], references: [id])
+  lotId  String
+  grams  Int
+  cost   Int // 從投入批號取出的成本
+}
+
+model BreakdownOutput {
+  id          String       @id @default(cuid())
+  runId       String
+  run         BreakdownRun @relation(fields: [runId], references: [id])
+  itemId      String
+  grams       Int
+  marketPerKg Int
+  isMain      Boolean
+  cost        Int // 分攤結果
+}
+
+// ── 庫存異動 ───────────────────────────────────────────
+enum MoveKind {
+  RECEIVE
+  BREAKDOWN_CONSUME
+  BREAKDOWN_PRODUCE
+  PRODUCTION_CONSUME
+  PRODUCTION_PRODUCE
+  SALE
+  TRANSFER_OUT
+  TRANSFER_IN
+  WASTE
+  COUNT_ADJUST
+}
+
+model StockMove {
+  id     String   @id @default(cuid())
+  lotId  String
+  lot    Lot      @relation(fields: [lotId], references: [id])
+  kind   MoveKind
+  grams  Int // 正負號表示進出
+  cost   Int
+  refId  String? // 來源單據 id
+  at     DateTime @default(now())
+}
+
+// ── 採購 / 驗收 ─────────────────────────────────────────
+model Supplier {
+  id    String @id @default(cuid())
+  name  String
+  phone String?
+  receipts Receipt[]
+}
+
+model Receipt {
+  id         String   @id @default(cuid())
+  supplierId String?
+  supplier   Supplier? @relation(fields: [supplierId], references: [id])
+  siteId     String
+  imageUrl   String? // 單據照片（AI 辨識來源）
+  aiParsed   Json?
+  at         DateTime @default(now())
+  lines      ReceiptLine[]
+}
+
+model ReceiptLine {
+  id            String  @id @default(cuid())
+  receiptId     String
+  receipt       Receipt @relation(fields: [receiptId], references: [id])
+  itemId        String
+  docGrams      Int // 單據重量
+  receivedGrams Int // 實收重量
+  pricePerKg    Int
+  lotId         String? // 驗收後產生的批號
+}
+
+// ── 食譜 / 菜單 / 銷售 ──────────────────────────────────
+model Recipe {
+  id         String @id @default(cuid())
+  name       String
+  yieldGrams Int // 一批產出公克；成品菜色為 1 份
+  lines      RecipeLine[]
+  menuItems  MenuItem[]
+}
+
+model RecipeLine {
+  id        String  @id @default(cuid())
+  recipeId  String
+  recipe    Recipe  @relation(fields: [recipeId], references: [id])
+  itemId    String? // 擇一：品項
+  subRecipeId String? // 或子食譜
+  grams     Int
+  lossRate  Float   @default(0)
+}
+
+enum Channel {
+  DINE_IN
+  QR_ORDER   // 手機掃碼點餐
+  DELIVERY   // 外送平台
+  RETAIL
+  B2B
+}
+
+model MenuItem {
+  id        String  @id @default(cuid())
+  siteId    String
+  name      String
+  priceInclTax Int
+  recipeId  String
+  recipe    Recipe  @relation(fields: [recipeId], references: [id])
+  posCode   String? // 對應 POS 品項代碼
+  active    Boolean @default(true)
+}
+
+model Sale {
+  id        String   @id @default(cuid())
+  siteId    String
+  channel   Channel
+  posRef    String?  @unique // POS 單號，避免重複匯入
+  memberId  String?
+  member    Member?  @relation(fields: [memberId], references: [id])
+  total     Int
+  at        DateTime
+  lines     SaleLine[]
+}
+
+model SaleLine {
+  id         String @id @default(cuid())
+  saleId     String
+  sale       Sale   @relation(fields: [saleId], references: [id])
+  menuItemId String
+  qty        Int
+  amount     Int
+  cost       Int? // 依食譜與批號扣料後的實際成本
+}
+
+// ── B2B（分切工廠對外銷售配送）────────────────────────────
+model B2BCustomer {
+  id      String @id @default(cuid())
+  name    String
+  taxId   String?
+  address String?
+  priceListId String?
+  orders  B2BOrder[]
+}
+
+model B2BOrder {
+  id         String   @id @default(cuid())
+  customerId String
+  customer   B2BCustomer @relation(fields: [customerId], references: [id])
+  status     String   // draft | confirmed | picked | delivered | invoiced
+  deliverAt  DateTime?
+  lines      B2BOrderLine[]
+}
+
+model B2BOrderLine {
+  id         String  @id @default(cuid())
+  orderId    String
+  order      B2BOrder @relation(fields: [orderId], references: [id])
+  itemId     String
+  orderedGrams Int
+  shippedGrams Int? // 實際出貨秤重
+  pricePerKg Int
+  lotId      String?
+}
+
+// ── CRM ───────────────────────────────────────────────
+model Member {
+  id         String   @id @default(cuid())
+  lineUserId String?  @unique
+  name       String?
+  phone      String?  @unique
+  birthday   DateTime?
+  tags       String[]
+  points     Int      @default(0)
+  createdAt  DateTime @default(now())
+  sales      Sale[]
+  reservations Reservation[]
+}
+
+model Reservation {
+  id       String   @id @default(cuid())
+  siteId   String
+  memberId String?
+  member   Member?  @relation(fields: [memberId], references: [id])
+  partySize Int
+  at       DateTime
+  status   String // booked | seated | no_show | cancelled
+}
+
+// ── AI 洞察 ─────────────────────────────────────────────
+model Insight {
+  id        String   @id @default(cuid())
+  kind      String // yield_drop | price_up | margin_low | trim_expiring | order_suggestion
+  subject   String
+  body      String
+  severity  Int
+  status    String   @default("open")
+  createdAt DateTime @default(now())
+}
