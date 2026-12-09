@@ -3,7 +3,10 @@
  * 執行：npm run db:seed（會清空資料表）
  */
 import { db } from '../lib/db';
-import { runBreakdown, importSales } from '../lib/services';
+import { runBreakdown, loadRecipes } from '../lib/services';
+import { planFifo } from '../lib/fifo';
+import { explode } from '../lib/recipes';
+import { randomUUID } from 'node:crypto';
 import { createPr, approvePr, rejectPr, createPos, receivePo, signReceipt, requestProduct, reviewProductRequest } from '../lib/purchasing';
 import { supplierByName } from '../lib/services';
 import { ACCOUNTS, accountKind } from '../lib/haloe';
@@ -234,8 +237,56 @@ async function main() {
       }
     }
   }
-  const r = await importSales(rows);
+  const r = await bulkSales(rows);
   console.log('seed done', r);
+}
+
+/**
+ * 示範銷售用的批次版扣料：結果與 importSales 相同（先進先出），
+ * 但在記憶體算完再整批寫入，部署時連遠端資料庫才不會跑幾十分鐘。
+ */
+async function bulkSales(rows: PosRow[]) {
+  const menu = await db.menuItem.findMany();
+  const byCode = new Map(menu.map((m) => [m.posCode ?? m.name, m]));
+  const recipes = await loadRecipes(db);
+  const lots = await db.lot.findMany({ where: { remainingGrams: { gt: 0 } }, orderBy: [{ expiresAt: 'asc' }, { createdAt: 'asc' }] });
+  const byItem = new Map<string, typeof lots>();
+  for (const l of lots) byItem.set(l.itemId, [...(byItem.get(l.itemId) ?? []), l]);
+  const groups = new Map<string, PosRow[]>();
+  for (const r of rows) if (byCode.has(r.code)) groups.set(r.ref, [...(groups.get(r.ref) ?? []), r]);
+
+  const sales: { id: string; posRef: string; at: Date; channel: string }[] = [];
+  const saleLines: { saleId: string; menuItemId: string; qty: number; amount: number; cost: number; shortGrams: number }[] = [];
+  const moves: { lotId: string; kind: 'SALE'; grams: number; cost: number; refId: string; at: Date }[] = [];
+  const touched = new Set<(typeof lots)[number]>();
+  let short = 0;
+  for (const [ref, lines] of groups) {
+    const id = randomUUID();
+    sales.push({ id, posRef: ref, at: lines[0].at, channel: lines[0].channel });
+    for (const l of lines) {
+      const mi = byCode.get(l.code)!;
+      let cost = 0, shortGrams = 0;
+      for (const [itemId, gRaw] of explode(mi.recipeId, recipes, l.qty)) {
+        const pool = byItem.get(itemId) ?? [];
+        const plan = planFifo(pool, Math.round(gRaw));
+        for (const t of plan.takes) {
+          const lot = pool.find((x) => x.id === t.lotId)!;
+          lot.remainingGrams -= t.grams; lot.remainingCost -= t.cost; touched.add(lot);
+          moves.push({ lotId: t.lotId, kind: 'SALE', grams: -t.grams, cost: -t.cost, refId: id, at: l.at });
+          cost += t.cost;
+        }
+        shortGrams += plan.shortGrams;
+      }
+      if (shortGrams) short++;
+      saleLines.push({ saleId: id, menuItemId: mi.id, qty: l.qty, amount: Math.round(l.amount * 100), cost, shortGrams });
+    }
+  }
+  const chunk = async <T,>(xs: T[], f: (part: T[]) => Promise<unknown>) => { for (let i = 0; i < xs.length; i += 500) await f(xs.slice(i, i + 500)); };
+  await chunk(sales, (data) => db.sale.createMany({ data: data as never }));
+  await chunk(saleLines, (data) => db.saleLine.createMany({ data }));
+  await chunk(moves, (data) => db.stockMove.createMany({ data }));
+  await Promise.all([...touched].map((l) => db.lot.update({ where: { id: l.id }, data: { remainingGrams: l.remainingGrams, remainingCost: l.remainingCost } })));
+  return { imported: sales.length, shortLines: short };
 }
 
 main().finally(() => db.$disconnect());
