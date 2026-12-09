@@ -61,3 +61,10 @@ TEST_DATABASE_URL=postgresql://... npm test -w @rouben/web   # 含資料庫整�
 ### 尚未包含
 
 登入與權限、拍照辨識進貨單、POS API 即時串接、會員／訂位（CRM）、分切工廠與畜牧端、部署設定。
+
+### 部署試用環境（Vercel + Neon）
+
+1. Vercel 匯入這個 repo，Root Directory 設為 `apps/web`。
+2. 在專案的 Storage 加一個 Neon Postgres（會自動設定 `DATABASE_URL` 與 `DATABASE_URL_UNPOOLED`）。
+3. 環境變數加 `TRIAL_PASSWORD`（試用密碼，帳號任意）。
+4. 部署。`vercel-build` 會自動建表，資料庫是空的才放示範資料。
