@@ -2,6 +2,7 @@ import { db } from '@/lib/db';
 import { addItemAction, addTemplateAction, updateItemAction } from '../actions';
 import { Flash, type SP } from '../flash';
 import { fmtPct } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 const KIND: [string, string][] = [['PRIMAL', '部位肉'], ['CUT', '分切主產品'], ['TRIM', '邊角料'], ['BYPRODUCT', '副產品'], ['INGREDIENT', '食材／配料']];
@@ -16,6 +17,7 @@ export default async function Items({ searchParams }: { searchParams: SP }) {
   const k = new Map(KIND);
   return (
     <>
+      <FlowNav here="items" />
       <h1>品項設定</h1>
       <p className="lede">參考市價用於「依相對市價」分攤：好部位市價高，就分到較多成本。保存天數用來自動算到期日。</p>
       <Flash sp={sp} />

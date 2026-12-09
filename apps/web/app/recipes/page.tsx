@@ -4,6 +4,7 @@ import { dishCosts } from '@/lib/services';
 import { addRecipeAction } from '../actions';
 import { Flash, type SP } from '../flash';
 import { fmtYuan } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,6 +13,7 @@ export default async function Recipes({ searchParams }: { searchParams: SP }) {
   const [recipes, costs] = await Promise.all([db.recipe.findMany({ include: { lines: true, menuItems: true }, orderBy: { name: 'asc' } }), dishCosts()]);
   return (
     <>
+      <FlowNav here="recipes" />
       <h1>食譜</h1>
       <p className="lede">食譜用量以公克計，成本永遠引用每個品項最新一批的每公斤成本；邊角料用的是拆解後分到的成本。半成品（湯底、醬汁）可以當子食譜。</p>
       <Flash sp={sp} />

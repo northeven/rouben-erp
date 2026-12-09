@@ -6,46 +6,75 @@ import { explode, costOf, type RRecipe } from './recipes';
 import { lotCode, perKg } from './units';
 import type { PosRow } from './csv';
 
-type Tx = Prisma.TransactionClient;
+export type Tx = Prisma.TransactionClient;
 
-const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
+export const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86400000);
 
-async function nextLotCode(tx: Tx, prefix: string, at: Date) {
+export async function nextLotCode(tx: Tx, prefix: string, at: Date) {
   const base = lotCode(prefix, at, 0).slice(0, -3);
   const n = await tx.lot.count({ where: { code: { startsWith: base } } });
   return `${base}${String(n + 1).padStart(3, '0')}`;
 }
 
 // ── 驗收入庫 ────────────────────────────────────────────
-export interface ReceiveLineInput { itemId: string; docGrams: number; receivedGrams: number; pricePerKg: number }
+export interface ReceiveLineInput { itemId: string; docGrams: number; receivedGrams: number; pricePerKg: number; poLineId?: string }
+export interface ReceiveInput {
+  supplierName?: string;
+  supplierId?: string;
+  docNo?: string;
+  at?: Date;
+  lines: ReceiveLineInput[];
+  poId?: string;
+  receivedById?: string;
+  requesterId?: string;
+  note?: string;
+}
 
-export async function receive(input: { supplierName: string; docNo?: string; at?: Date; lines: ReceiveLineInput[] }) {
-  if (!input.lines.length) throw new Error('至少要有一筆品項');
+/** 找到或建立供應商（聯繫人，公司，身份含供應商） */
+export async function supplierByName(tx: Tx, name: string) {
+  const n = name.trim();
+  const found = await tx.contact.findFirst({ where: { name: n, isOrg: true } });
+  if (found) {
+    if (!found.roles.includes('SUPPLIER')) await tx.contact.update({ where: { id: found.id }, data: { roles: { push: 'SUPPLIER' } } });
+    return found;
+  }
+  return tx.contact.create({ data: { name: n, isOrg: true, roles: ['SUPPLIER'] } });
+}
+
+/** 在交易中寫入驗收單與批號（PO 收貨與臨時進貨共用） */
+export async function writeReceipt(tx: Tx, input: ReceiveInput) {
   for (const l of input.lines) {
     if (!(l.receivedGrams > 0) || !(l.pricePerKg >= 0) || !(l.docGrams >= 0)) throw new Error('重量與單價必須是正數');
   }
   const at = input.at ?? new Date();
-  return db.$transaction(async (tx) => {
-    const supplier = await tx.supplier.upsert({
-      where: { name: input.supplierName.trim() }, update: {}, create: { name: input.supplierName.trim() },
-    });
-    const receipt = await tx.receipt.create({ data: { supplierId: supplier.id, docNo: input.docNo || null, at } });
-    for (const l of input.lines) {
-      const item = await tx.item.findUniqueOrThrow({ where: { id: l.itemId } });
-      const line = await tx.receiptLine.create({ data: { receiptId: receipt.id, ...l } });
-      // 依單據重量計價（廠商開多少收多少錢），成本落在實收重量上：短少的重量會自然推高每公斤成本
-      const cost = Math.round((l.pricePerKg * l.docGrams) / 1000);
-      const lot = await tx.lot.create({
-        data: {
-          code: await nextLotCode(tx, 'R', at), itemId: item.id, origin: 'RECEIPT',
-          grams: l.receivedGrams, remainingGrams: l.receivedGrams, cost, remainingCost: cost,
-          expiresAt: item.shelfDays ? addDays(at, item.shelfDays) : null, receiptLineId: line.id, createdAt: at,
-        },
-      });
-      await tx.stockMove.create({ data: { lotId: lot.id, kind: 'RECEIVE', grams: l.receivedGrams, cost, refId: receipt.id, at } });
-    }
-    return receipt;
+  const supplierId = input.supplierId ?? (await supplierByName(tx, input.supplierName ?? '')).id;
+  const receipt = await tx.receipt.create({
+    data: {
+      supplierId, docNo: input.docNo || null, at, poId: input.poId ?? null, receivedById: input.receivedById ?? null,
+      requesterId: input.requesterId ?? null, note: input.note ?? null,
+    },
   });
+  for (const l of input.lines) {
+    const item = await tx.item.findUniqueOrThrow({ where: { id: l.itemId } });
+    const line = await tx.receiptLine.create({ data: { receiptId: receipt.id, ...l } });
+    // 依單據重量計價（廠商開多少收多少錢），成本落在實收重量上：短少的重量會自然推高每公斤成本
+    const cost = Math.round((l.pricePerKg * l.docGrams) / 1000);
+    const lot = await tx.lot.create({
+      data: {
+        code: await nextLotCode(tx, 'R', at), itemId: item.id, origin: 'RECEIPT',
+        grams: l.receivedGrams, remainingGrams: l.receivedGrams, cost, remainingCost: cost,
+        expiresAt: item.shelfDays ? addDays(at, item.shelfDays) : null, receiptLineId: line.id, createdAt: at,
+      },
+    });
+    await tx.stockMove.create({ data: { lotId: lot.id, kind: 'RECEIVE', grams: l.receivedGrams, cost, refId: receipt.id, at } });
+  }
+  return receipt;
+}
+
+export async function receive(input: ReceiveInput) {
+  if (!input.lines.length) throw new Error('至少要有一筆品項');
+  if (!input.supplierId && !input.supplierName?.trim()) throw new Error('請填供應商');
+  return db.$transaction((tx) => writeReceipt(tx, input));
 }
 
 // ── 分切拆解 ────────────────────────────────────────────

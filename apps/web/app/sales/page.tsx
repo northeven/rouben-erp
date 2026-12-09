@@ -2,6 +2,7 @@ import { db } from '@/lib/db';
 import { importSalesAction } from '../actions';
 import { Flash, type SP } from '../flash';
 import { fmtYuan, fmtKg } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,6 +15,7 @@ export default async function Sales({ searchParams }: { searchParams: SP }) {
   const sales = await db.sale.findMany({ take: 30, orderBy: { at: 'desc' }, include: { lines: { include: { menuItem: true } } } });
   return (
     <>
+      <FlowNav here="sales" />
       <h1>銷售匯入</h1>
       <p className="lede">貼上或上傳 POS 匯出的銷售明細。系統依食譜展開用料，先進先出從批號扣庫存，記下每筆的實際成本。同一張單號重複匯入會自動略過。之後可改成 POS API 即時串接。</p>
       <Flash sp={sp} />

@@ -1,11 +1,16 @@
 'use server';
 
 import { redirect } from 'next/navigation';
+import { cookies } from 'next/headers';
+import type { ContactRole } from '@prisma/client';
 import { revalidatePath } from 'next/cache';
 import type { AllocationMethod } from '@rouben/core';
 import { db } from '@/lib/db';
 import { receive, runBreakdown, importSales, wasteLot } from '@/lib/services';
 import { parsePosCsv } from '@/lib/csv';
+import { requireActor } from '@/lib/actor';
+import { createPr, approvePr, rejectPr, resubmitPr, createPo, receivePo, signReceipt, type PrLineInput } from '@/lib/purchasing';
+import { supplierByName } from '@/lib/services';
 import { kgToG, num, yuanToCents } from '@/lib/units';
 
 const go = (path: string, key: 'ok' | 'error', msg: string): never => {
@@ -27,7 +32,8 @@ export async function receiveAction(fd: FormData) {
     }
     const supplierName = String(fd.get('supplier') ?? '').trim();
     if (!supplierName) throw new Error('請填供應商');
-    await receive({ supplierName, docNo: String(fd.get('docNo') ?? ''), lines });
+    const actor = await requireActor();
+    await receive({ supplierName, docNo: String(fd.get('docNo') ?? ''), lines, receivedById: actor.id, note: '無採購單的臨時進貨' });
     msg = `已入庫 ${lines.length} 筆，批號已產生`;
   } catch (e) { go('/receive', 'error', errMsg(e)); }
   go('/receive', 'ok', msg);
@@ -153,4 +159,151 @@ export async function importSalesAction(fd: FormData) {
 export async function wasteAction(fd: FormData) {
   await wasteLot(String(fd.get('id')));
   go('/stock', 'ok', '已報廢，損耗已記錄');
+}
+
+// ── 目前身份 ───────────────────────────────────────────
+export async function setActorAction(fd: FormData) {
+  (await cookies()).set('actor', String(fd.get('actor') ?? ''), { path: '/', httpOnly: true, sameSite: 'lax', maxAge: 60 * 60 * 24 * 180 });
+  revalidatePath('/', 'layout');
+}
+
+// ── 聯繫人 ─────────────────────────────────────────────
+const str = (fd: FormData, k: string) => String(fd.get(k) ?? '').trim();
+const opt = (fd: FormData, k: string) => str(fd, k) || null;
+function contactData(fd: FormData) {
+  const name = str(fd, 'name');
+  if (!name) throw new Error('請填名稱');
+  const roles = fd.getAll('roles').map(String) as ContactRole[];
+  if (!roles.length) throw new Error('至少勾一個身份');
+  return {
+    name, roles, isOrg: fd.get('isOrg') === '1', duties: fd.getAll('duties').map(String),
+    phone: opt(fd, 'phone'), lineId: opt(fd, 'lineId'), email: opt(fd, 'email'), note: opt(fd, 'note'), orgId: opt(fd, 'orgId'),
+  };
+}
+
+export async function addContactAction(fd: FormData) {
+  let id = '';
+  try { id = (await db.contact.create({ data: contactData(fd) })).id; } catch (e) { go('/contacts', 'error', errMsg(e)); }
+  go(`/contacts/${id}`, 'ok', '已新增聯繫人');
+}
+
+export async function updateContactAction(fd: FormData) {
+  const id = str(fd, 'id');
+  try { await db.contact.update({ where: { id }, data: contactData(fd) }); } catch (e) { go(`/contacts/${id}`, 'error', errMsg(e)); }
+  go(`/contacts/${id}`, 'ok', '已更新');
+}
+
+export async function addInteractionAction(fd: FormData) {
+  const contactId = str(fd, 'contactId');
+  try {
+    const summary = str(fd, 'summary');
+    if (!summary) throw new Error('請寫聯繫內容');
+    const actor = await requireActor();
+    const follow = str(fd, 'followUpAt');
+    await db.interaction.create({
+      data: {
+        contactId, byId: actor.id, channel: str(fd, 'channel') || '其他', summary,
+        at: str(fd, 'at') ? new Date(str(fd, 'at')) : new Date(), followUpAt: follow ? new Date(follow) : null,
+      },
+    });
+  } catch (e) { go(`/contacts/${contactId}`, 'error', errMsg(e)); }
+  go(`/contacts/${contactId}`, 'ok', '已記錄這次聯繫');
+}
+
+export async function doneFollowUpAction(fd: FormData) {
+  const i = await db.interaction.update({ where: { id: str(fd, 'id') }, data: { followUpDone: true } });
+  go(`/contacts/${i.contactId}`, 'ok', '已完成跟進');
+}
+
+// ── 請購 / 採購 / 驗收 ─────────────────────────────────
+async function prLines(fd: FormData): Promise<PrLineInput[]> {
+  const items = new Map((await db.item.findMany()).map((i) => [i.id, i]));
+  const out: PrLineInput[] = [];
+  for (let i = 0; i < 8; i++) {
+    const itemId = str(fd, `item${i}`), name = str(fd, `name${i}`), qty = num(fd.get(`qty${i}`));
+    if (!itemId && !name) continue;
+    if (Number.isNaN(qty)) throw new Error(`第 ${i + 1} 列：請填數量`);
+    const it = itemId ? items.get(itemId) : undefined;
+    out.push({ itemId: it?.id ?? null, name: it?.name ?? name, qty, unit: it ? 'kg' : str(fd, `unit${i}`) || '個' });
+  }
+  return out;
+}
+const dateOrNull = (fd: FormData, k: string) => (str(fd, k) ? new Date(`${str(fd, k)}T12:00:00+08:00`) : null);
+
+export async function createPrAction(fd: FormData) {
+  let id = '';
+  try {
+    const actor = await requireActor();
+    id = (await createPr({ categoryId: str(fd, 'categoryId'), requesterId: actor.id, neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: await prLines(fd) })).id;
+  } catch (e) { go('/requests/new', 'error', errMsg(e)); }
+  go(`/requests/${id}`, 'ok', '已送出請購，等據點主管核准');
+}
+
+export async function approvePrAction(fd: FormData) {
+  const id = str(fd, 'id');
+  try { await approvePr(id, (await requireActor()).id); } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
+  go(`/requests/${id}`, 'ok', '已核准，交給採購承辦開 PO');
+}
+
+export async function rejectPrAction(fd: FormData) {
+  const id = str(fd, 'id');
+  try { await rejectPr(id, (await requireActor()).id, str(fd, 'note')); } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
+  go(`/requests/${id}`, 'ok', '已退回申請人補正');
+}
+
+export async function resubmitPrAction(fd: FormData) {
+  const id = str(fd, 'id');
+  try {
+    await resubmitPr(id, (await requireActor()).id, { neededBy: dateOrNull(fd, 'neededBy'), basis: str(fd, 'basis'), lines: await prLines(fd) });
+  } catch (e) { go(`/requests/${id}`, 'error', errMsg(e)); }
+  go(`/requests/${id}`, 'ok', '已補正重送');
+}
+
+export async function createPoAction(fd: FormData) {
+  const prId = str(fd, 'prId');
+  let id = '';
+  try {
+    const actor = await requireActor();
+    const pr = await db.purchaseRequest.findUniqueOrThrow({ where: { id: prId }, include: { lines: true } });
+    const prices: Record<string, number> = {};
+    for (const l of pr.lines) {
+      const p = num(fd.get(`price_${l.id}`));
+      if (Number.isNaN(p)) throw new Error(`${l.name}：請填單價`);
+      prices[l.id] = yuanToCents(p);
+    }
+    let supplierId = str(fd, 'supplierId');
+    if (!supplierId) {
+      const name = str(fd, 'supplierName');
+      if (!name) throw new Error('請選擇或輸入供應商');
+      supplierId = (await db.$transaction((tx) => supplierByName(tx, name))).id;
+    }
+    id = (await createPo({ prId, actorId: actor.id, supplierId, expectedAt: dateOrNull(fd, 'expectedAt'), note: str(fd, 'note'), prices })).id;
+  } catch (e) { go(`/requests/${prId}`, 'error', errMsg(e)); }
+  go(`/orders/${id}`, 'ok', '已開 PO，到貨時在這裡點收');
+}
+
+export async function receivePoAction(fd: FormData) {
+  const poId = str(fd, 'poId');
+  let msg = '';
+  try {
+    const actor = await requireActor();
+    const po = await db.purchaseOrder.findUniqueOrThrow({ where: { id: poId }, include: { lines: true } });
+    const lines = po.lines.map((l) => {
+      const rec = num(fd.get(`rec_${l.id}`)), doc = num(fd.get(`doc_${l.id}`)), price = num(fd.get(`price_${l.id}`));
+      return {
+        // 實收留空＝與單據相同；單據也空＝這次沒到
+        poLineId: l.id, docQty: Number.isNaN(doc) ? (Number.isNaN(rec) ? 0 : rec) : doc, receivedQty: Number.isNaN(rec) ? (Number.isNaN(doc) ? 0 : doc) : rec,
+        unitPrice: Number.isNaN(price) ? undefined : yuanToCents(price),
+      };
+    });
+    const r = await receivePo({ poId, actorId: actor.id, docNo: str(fd, 'docNo'), note: str(fd, 'note'), lines });
+    msg = r.short ? `已收貨，${r.short} 項有差異，採購單留在待到貨` : '已收貨入庫，請申請人與據點主管簽核';
+  } catch (e) { go(`/orders/${poId}`, 'error', errMsg(e)); }
+  go(`/orders/${poId}`, 'ok', msg);
+}
+
+export async function signReceiptAction(fd: FormData) {
+  const back = str(fd, 'back') || '/receive';
+  try { await signReceipt(str(fd, 'id'), (await requireActor()).id, str(fd, 'as') === 'manager' ? 'manager' : 'requester'); } catch (e) { go(back, 'error', errMsg(e)); }
+  go(back, 'ok', '已簽核');
 }

@@ -5,6 +5,7 @@ import { explode } from '@/lib/recipes';
 import { addRecipeLineAction, deleteRecipeLineAction } from '../../actions';
 import { Flash, type SP } from '../../flash';
 import { fmtYuan, fmtPct } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +30,7 @@ export default async function RecipePage({ params, searchParams }: { params: Pro
   try { explode(r.id, recipes); } catch (e) { note = (e as Error).message; }
   return (
     <>
+      <FlowNav here="recipes" />
       <h1>{r.name}：{r.isDish ? '每份' : `每 ${(r.yieldGrams / 1000).toFixed(1)} kg`}成本 {Number.isFinite(total) ? fmtYuan(total, 1) : '—'} 元</h1>
       {mg && <p className="lede">售價 {fmtYuan(mi.priceInclTax)} 元（含稅），未稅 {fmtYuan(mg.net, 1)} 元，毛利 {fmtYuan(mg.gp, 1)} 元，毛利率 <b className="good">{fmtPct(mg.gpRate)}</b>，食材成本率 <b className={mg.foodCost > 0.35 ? 'bad' : ''}>{fmtPct(mg.foodCost)}</b>。</p>}
       <Flash sp={sp} />

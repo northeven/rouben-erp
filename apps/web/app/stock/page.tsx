@@ -2,6 +2,7 @@ import { db } from '@/lib/db';
 import { fmtKg, fmtYuan, perKg } from '@/lib/units';
 import { wasteAction } from '../actions';
 import { Flash, type SP } from '../flash';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 const KIND: Record<string, string> = { PRIMAL: '部位肉', CUT: '分切', TRIM: '邊角料', BYPRODUCT: '副產品', INGREDIENT: '食材' };
@@ -16,6 +17,7 @@ export default async function Stock({ searchParams }: { searchParams: SP }) {
   const total = lots.reduce((a, l) => a + l.remainingCost, 0);
   return (
     <>
+      <FlowNav here="stock" />
       <h1>庫存批號：{fmtYuan(total)} 元</h1>
       <p className="lede">每一批都有自己的成本與來源。分切產出的批號會標出它從哪一批部位肉拆出來，可一路追回供應商。</p>
       <Flash sp={sp} />

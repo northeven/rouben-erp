@@ -3,6 +3,7 @@ import { db } from '@/lib/db';
 import { breakdownAction } from '../../actions';
 import { Flash, type SP } from '../../flash';
 import { fmtKg, fmtYuan, perKg } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -18,6 +19,7 @@ export default async function NewBreakdown({ searchParams }: { searchParams: SP 
   while (rows.length < 6) rows.push({ itemId: '', std: NaN, main: rows.length === 0 });
   return (
     <>
+      <FlowNav here="breakdown" />
       <h1>拆解：{lot.item.name}</h1>
       <p className="lede">批號 {lot.code}，剩 {fmtKg(lot.remainingGrams)} kg，{fmtYuan(perKg(lot.remainingCost, lot.remainingGrams))} 元/kg。{template ? `範本：${template.name}` : '自訂產出'}</p>
       <Flash sp={sp} />

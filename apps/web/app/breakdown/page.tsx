@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { db } from '@/lib/db';
 import { Flash, type SP } from '../flash';
 import { fmtKg, fmtYuan, fmtPct, perKg } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -15,6 +16,7 @@ export default async function Breakdown({ searchParams }: { searchParams: SP }) 
   ]);
   return (
     <>
+      <FlowNav here="breakdown" />
       <h1>分切拆解</h1>
       <p className="lede">選一批部位肉開拆解單。師傅秤出每個產出的重量，成本依分攤法分到每個產出批號，邊角料也帶著成本入庫。</p>
       <Flash sp={sp} />

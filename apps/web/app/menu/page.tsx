@@ -4,6 +4,7 @@ import { dishCosts, margin } from '@/lib/services';
 import { updatePriceAction } from '../actions';
 import { Flash, type SP } from '../flash';
 import { fmtYuan, fmtPct } from '@/lib/units';
+import { FlowNav } from '@/components/flownav';
 
 export const dynamic = 'force-dynamic';
 
@@ -30,6 +31,7 @@ export default async function Menu({ searchParams }: { searchParams: SP }) {
   const gpSum = rows.reduce((a, r) => a + r.gp * r.q, 0), revSum = rows.reduce((a, r) => a + r.net * r.q, 0);
   return (
     <>
+      <FlowNav here="menu" />
       <h1>{totQ ? `近 4 週菜單毛利 ${fmtYuan(gpSum)} 元，毛利率 ${fmtPct(gpSum / revSum)}` : '菜單毛利'}</h1>
       <p className="lede">成本從拆解單一路算上來，售價以未稅計。分類依近 4 週銷量與每份毛利：明星（好賣又好賺）、金牛（好賣但毛利低，考慮調價）、問題（好賺但不好賣，加強推薦）、瘦狗（考慮下架）。</p>
       <Flash sp={sp} />
