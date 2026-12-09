@@ -1,0 +1,10 @@
+{
+  "name": "rouben-erp",
+  "private": true,
+  "workspaces": ["packages/*", "apps/*"],
+  "scripts": {
+    "dev": "npm run dev -w @rouben/web",
+    "build": "npm run build -w @rouben/web",
+    "test": "npm test -w @rouben/core && npm test -w @rouben/web"
+  }
+}

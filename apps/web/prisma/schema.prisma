@@ -1,0 +1,427 @@
+// 餐廳端 MVP 資料表。金額：整數「分」；重量：整數「公克」。
+// 全集團（飼養、電宰、分切工廠、B2B）的長期結構草案在 /db/schema.prisma。
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum ItemKind {
+  PRIMAL // 部位肉（進貨的整條、整塊）
+  CUT // 分切後的主產品
+  TRIM // 邊角料、碎肉、筋膜
+  BYPRODUCT // 骨、油、皮
+  INGREDIENT // 一般食材、配料、醬料
+}
+
+model Item {
+  id          String    @id @default(cuid())
+  name        String    @unique
+  kind        ItemKind
+  marketPerKg Int       @default(0) // 參考市價（分/kg），市價分攤法使用
+  shelfDays   Int? // 預設保存天數
+  lots        Lot[]
+  createdAt   DateTime  @default(now())
+  products    Product[]
+}
+
+// ── 聯繫人：一個人或一家公司可以同時有多重身份（員工、供應商、客戶…）──
+enum ContactRole {
+  EMPLOYEE // 員工
+  SUPPLIER // 供應商
+  CUSTOMER // 客戶
+  PARTNER // 合作夥伴、關係企業
+  OTHER
+}
+
+model Contact {
+  id      String        @id @default(cuid())
+  name    String
+  isOrg   Boolean       @default(false) // 公司／單位
+  roles   ContactRole[]
+  duties  String[] // 職務：據點主管、採購承辦、記帳承辦人…（流程權限依這裡判斷）
+  phone   String?
+  lineId  String?
+  email   String?
+  note    String?
+  orgId   String? // 所屬公司（例如供應商的業務窗口）
+  org     Contact?      @relation("OrgMembers", fields: [orgId], references: [id])
+  members Contact[]     @relation("OrgMembers")
+
+  interactions      Interaction[]     @relation("InteractionContact")
+  interactionsBy    Interaction[]     @relation("InteractionBy")
+  accounts          Account[]         @relation("AccountUsers")
+  supplies          ProductSupplier[]
+  productReqs       ProductRequest[]  @relation("ProductReqRequester")
+  productReviews    ProductRequest[]  @relation("ProductReqReviewer")
+  prRequested       PurchaseRequest[] @relation("PrRequester")
+  prBuyer           PurchaseRequest[] @relation("PrBuyer")
+  prApproved        PurchaseRequest[] @relation("PrApprover")
+  poSupplier        PurchaseOrder[]   @relation("PoSupplier")
+  poBuyer           PurchaseOrder[]   @relation("PoBuyer")
+  receiptsSupplied  Receipt[]         @relation("ReceiptSupplier")
+  receiptsReceived  Receipt[]         @relation("ReceiptReceiver")
+  receiptsManaged   Receipt[]         @relation("ReceiptManager")
+  receiptsRequested Receipt[]         @relation("ReceiptRequester")
+  flowFrom          FlowEvent[]       @relation("FlowFrom")
+  flowTo            FlowEvent[]       @relation("FlowTo")
+  createdAt         DateTime          @default(now())
+
+  @@index([name])
+}
+
+/// 每一次聯繫（電話、LINE、拜訪、叫貨…）
+model Interaction {
+  id           String    @id @default(cuid())
+  contactId    String
+  contact      Contact   @relation("InteractionContact", fields: [contactId], references: [id], onDelete: Cascade)
+  byId         String?
+  by           Contact?  @relation("InteractionBy", fields: [byId], references: [id])
+  channel      String // 電話、LINE、拜訪、Email、叫貨、其他
+  summary      String
+  at           DateTime  @default(now())
+  followUpAt   DateTime?
+  followUpDone Boolean   @default(false)
+  refType      String? // PR、PO
+  refId        String?
+
+  @@index([contactId, at])
+}
+
+// ── 請購 → 核准 → 採購單 → 驗收（SOP 01–04）──
+/// 會計科目：請購權限與採購品都掛在科目底下，之後憑證、付款也沿用
+model Account {
+  id          String           @id @default(cuid())
+  name        String           @unique // 與費用總表「請款目的」相同
+  code        String?          @unique // 會計師科目代號（有的話）
+  kind        String           @default("費用") // 費用、資產、存貨
+  purchasable Boolean          @default(true) // 可請購；否＝只走請款（薪資、房租、水電…）
+  note        String?
+  sort        Int              @default(0)
+  users       Contact[]        @relation("AccountUsers")
+  products    Product[]
+  prLines     PrLine[]
+  poLines     PoLine[]
+  productReqs ProductRequest[]
+}
+
+/// 採購品：請購清單上可勾選的東西。食材類連到庫存品項（以 kg 計）
+model Product {
+  id        String            @id @default(cuid())
+  name      String
+  spec      String?
+  unit      String            @default("kg")
+  accountId String
+  account   Account           @relation(fields: [accountId], references: [id])
+  itemId    String?
+  item      Item?             @relation(fields: [itemId], references: [id])
+  active    Boolean           @default(true)
+  sort      Int               @default(0)
+  suppliers ProductSupplier[]
+  prLines   PrLine[]
+
+  @@unique([accountId, name])
+}
+
+/// 新增可請購商品申請：清單上沒有的品項，申請 → 據點主管核准 → 加入清單
+model ProductRequest {
+  id           String    @id @default(cuid())
+  name         String
+  spec         String?
+  unit         String    @default("個")
+  accountId    String
+  account      Account   @relation(fields: [accountId], references: [id])
+  supplierName String?
+  price        Int? // 分／單位（預估）
+  itemId       String? // 若是食材，對應庫存品項
+  reason       String?
+  requesterId  String
+  requester    Contact   @relation("ProductReqRequester", fields: [requesterId], references: [id])
+  status       String    @default("PENDING") // PENDING、APPROVED、REJECTED
+  reviewerId   String?
+  reviewer     Contact?  @relation("ProductReqReviewer", fields: [reviewerId], references: [id])
+  reviewNote   String?
+  productId    String?
+  createdAt    DateTime  @default(now())
+  decidedAt    DateTime?
+}
+
+/// 採購品 × 供應商：各家報價（每次開 PO 自動更新）
+model ProductSupplier {
+  id         String   @id @default(cuid())
+  productId  String
+  product    Product  @relation(fields: [productId], references: [id], onDelete: Cascade)
+  supplierId String
+  supplier   Contact  @relation(fields: [supplierId], references: [id])
+  price      Int // 分／單位
+  preferred  Boolean  @default(false)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([productId, supplierId])
+}
+
+enum PrStatus {
+  SUBMITTED // 01 已送出，待據點主管核准
+  APPROVED // 02 已核准，待開 PO
+  REJECTED // 退回補正
+  ORDERED // 03 已開 PO
+  CANCELLED
+}
+
+model PurchaseRequest {
+  id          String          @id @default(cuid())
+  no          String          @unique
+  requesterId String
+  requester   Contact         @relation("PrRequester", fields: [requesterId], references: [id])
+  buyerId     String?
+  buyer       Contact?        @relation("PrBuyer", fields: [buyerId], references: [id])
+  approverId  String?
+  approver    Contact?        @relation("PrApprover", fields: [approverId], references: [id])
+  status      PrStatus        @default(SUBMITTED)
+  neededBy    DateTime?
+  dept        String? // 申請部門：淡水、內湖387…
+  basis       String? // 盤點依據／需求說明
+  rejectNote  String?
+  submittedAt DateTime        @default(now())
+  decidedAt   DateTime?
+  lines       PrLine[]
+  orders      PurchaseOrder[]
+}
+
+model PrLine {
+  id         String          @id @default(cuid())
+  prId       String
+  pr         PurchaseRequest @relation(fields: [prId], references: [id], onDelete: Cascade)
+  accountId  String
+  account    Account         @relation(fields: [accountId], references: [id])
+  productId  String? // 空白＝臨時品項（清單上沒有）
+  product    Product?        @relation(fields: [productId], references: [id])
+  supplierId String? // 建議供應商
+  itemId     String? // 食材品項（以 kg 計）
+  name       String
+  qty        Float
+  unit       String          @default("kg")
+}
+
+enum PoStatus {
+  ORDERED // 已下訂，待到貨
+  PARTIAL // 部分到貨／有差異，留在 03
+  RECEIVED // 已到齊
+  CANCELLED
+}
+
+model PurchaseOrder {
+  id         String           @id @default(cuid())
+  no         String           @unique
+  prId       String?
+  pr         PurchaseRequest? @relation(fields: [prId], references: [id])
+  supplierId String
+  supplier   Contact          @relation("PoSupplier", fields: [supplierId], references: [id])
+  buyerId    String?
+  buyer      Contact?         @relation("PoBuyer", fields: [buyerId], references: [id])
+  status     PoStatus         @default(ORDERED)
+  orderedAt  DateTime         @default(now())
+  expectedAt DateTime?
+  note       String?
+  lines      PoLine[]
+  receipts   Receipt[]
+}
+
+model PoLine {
+  id          String        @id @default(cuid())
+  poId        String
+  po          PurchaseOrder @relation(fields: [poId], references: [id], onDelete: Cascade)
+  prLineId    String?
+  itemId      String?
+  name        String
+  qty         Float
+  unit        String        @default("kg")
+  unitPrice   Int // 分／單位
+  receivedQty Float         @default(0)
+  account     Account?      @relation(fields: [accountId], references: [id])
+  accountId   String?
+}
+
+/// 交接紀錄：誰在什麼時候交給誰、期限、備註（SOP 交接必填）
+model FlowEvent {
+  id      String    @id @default(cuid())
+  docType String // PR、PO、RECEIPT
+  docId   String
+  step    String // 01..04
+  action  String // 送出、核准、退回、重送、開 PO、收貨、簽核
+  fromId  String?
+  from    Contact?  @relation("FlowFrom", fields: [fromId], references: [id])
+  toId    String?
+  to      Contact?  @relation("FlowTo", fields: [toId], references: [id])
+  note    String?
+  dueAt   DateTime?
+  at      DateTime  @default(now())
+
+  @@index([docType, docId])
+}
+
+model Receipt {
+  id                String         @id @default(cuid())
+  supplierId        String
+  supplier          Contact        @relation("ReceiptSupplier", fields: [supplierId], references: [id])
+  docNo             String?
+  at                DateTime       @default(now())
+  poId              String?
+  po                PurchaseOrder? @relation(fields: [poId], references: [id])
+  // 驗收三簽：正職收貨人（收貨時即簽）、申請人、據點主管
+  receivedById      String?
+  receivedBy        Contact?       @relation("ReceiptReceiver", fields: [receivedById], references: [id])
+  requesterId       String?
+  requester         Contact?       @relation("ReceiptRequester", fields: [requesterId], references: [id])
+  requesterSignedAt DateTime?
+  managerId         String?
+  manager           Contact?       @relation("ReceiptManager", fields: [managerId], references: [id])
+  managerSignedAt   DateTime?
+  note              String?
+  lines             ReceiptLine[]
+}
+
+model ReceiptLine {
+  id            String  @id @default(cuid())
+  receiptId     String
+  receipt       Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  itemId        String
+  docGrams      Int
+  receivedGrams Int
+  pricePerKg    Int // 分/kg（單據單價）
+  poLineId      String?
+  lot           Lot?
+}
+
+enum LotOrigin {
+  RECEIPT
+  BREAKDOWN
+}
+
+model Lot {
+  id             String         @id @default(cuid())
+  code           String         @unique
+  itemId         String
+  item           Item           @relation(fields: [itemId], references: [id])
+  origin         LotOrigin
+  grams          Int
+  remainingGrams Int
+  cost           Int // 真實成本（分）
+  remainingCost  Int // 尚未被消耗的成本（分）
+  expiresAt      DateTime?
+  receiptLineId  String?        @unique
+  receiptLine    ReceiptLine?   @relation(fields: [receiptLineId], references: [id])
+  breakdownRunId String?
+  breakdownRun   BreakdownRun?  @relation("RunOutputs", fields: [breakdownRunId], references: [id])
+  consumedBy     BreakdownRun[] @relation("RunInput")
+  moves          StockMove[]
+  createdAt      DateTime       @default(now())
+}
+
+model BreakdownTemplate {
+  id          String                    @id @default(cuid())
+  name        String                    @unique
+  inputItemId String
+  method      String                    @default("market")
+  outputs     BreakdownTemplateOutput[]
+}
+
+model BreakdownTemplateOutput {
+  id         String            @id @default(cuid())
+  templateId String
+  template   BreakdownTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  itemId     String
+  stdYield   Float // 標準良率 0~1
+  isMain     Boolean           @default(false)
+  sort       Int               @default(0)
+}
+
+model BreakdownRun {
+  id         String   @id @default(cuid())
+  templateId String?
+  inputLotId String
+  inputLot   Lot      @relation("RunInput", fields: [inputLotId], references: [id])
+  inputGrams Int
+  inputCost  Int
+  method     String
+  operator   String?
+  at         DateTime @default(now())
+  outputs    Lot[]    @relation("RunOutputs")
+  yields     Json // [{itemId, grams, stdYield, isMain}]
+}
+
+enum MoveKind {
+  RECEIVE
+  BREAKDOWN_CONSUME
+  BREAKDOWN_PRODUCE
+  SALE
+  WASTE
+  COUNT_ADJUST
+}
+
+model StockMove {
+  id    String   @id @default(cuid())
+  lotId String
+  lot   Lot      @relation(fields: [lotId], references: [id])
+  kind  MoveKind
+  grams Int // 正：入；負：出
+  cost  Int
+  refId String?
+  at    DateTime @default(now())
+}
+
+model Recipe {
+  id         String       @id @default(cuid())
+  name       String       @unique
+  yieldGrams Int          @default(1) // 子食譜一次產出公克；菜色為 1 份
+  isDish     Boolean      @default(true)
+  lines      RecipeLine[] @relation("RecipeLines")
+  usedIn     RecipeLine[] @relation("SubRecipe")
+  menuItems  MenuItem[]
+}
+
+model RecipeLine {
+  id          String  @id @default(cuid())
+  recipeId    String
+  recipe      Recipe  @relation("RecipeLines", fields: [recipeId], references: [id], onDelete: Cascade)
+  itemId      String?
+  subRecipeId String?
+  subRecipe   Recipe? @relation("SubRecipe", fields: [subRecipeId], references: [id])
+  grams       Int
+  lossRate    Float   @default(0)
+}
+
+model MenuItem {
+  id           String     @id @default(cuid())
+  name         String     @unique
+  posCode      String?    @unique
+  priceInclTax Int // 分
+  recipeId     String
+  recipe       Recipe     @relation(fields: [recipeId], references: [id])
+  active       Boolean    @default(true)
+  saleLines    SaleLine[]
+}
+
+model Sale {
+  id      String     @id @default(cuid())
+  posRef  String     @unique
+  channel String     @default("DINE_IN")
+  at      DateTime
+  lines   SaleLine[]
+}
+
+model SaleLine {
+  id         String   @id @default(cuid())
+  saleId     String
+  sale       Sale     @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  menuItemId String
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  qty        Int
+  amount     Int // 分（含稅）
+  cost       Int // 依食譜扣料的實際成本（分）
+  shortGrams Int      @default(0) // 庫存不足、未能扣到的公克數
+}
